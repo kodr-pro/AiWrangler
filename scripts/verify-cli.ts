@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url"
 import { checkGate, configReport, requestHumanAck } from "../src/core.js"
 import { runCli } from "../src/cli.js"
 import { confirmOsDialog } from "../src/osdialog.js"
-import type { AckLedgerEntry, LedgerEntry, OverrideLedgerEntry } from "../src/ledger.js"
+import type { AckLedgerEntry, LedgerEntry, LoopResetLedgerEntry, OverrideLedgerEntry } from "../src/ledger.js"
 
 let failures = 0
 function check(name: string, cond: boolean, detail?: string): void {
@@ -140,6 +140,7 @@ check("--yes wrote nothing", acks().length === 0)
 
 const tools = (await import(pathToFileURL(toolsPath).href)) as {
   wrangler_ack: { execute: (args: { rules?: string[]; note?: string; diffHash?: string }, ctx: { directory: string }) => Promise<string> }
+  wrangler_loop_reset: { execute: (args: Record<string, never>, ctx: { directory: string }) => Promise<string> }
   wrangler_override: {
     execute: (
       args: { set?: { gates?: Record<string, boolean>; activePolicy?: string }; clear?: boolean; note?: string },
@@ -259,7 +260,80 @@ check(
 check("config restored after clear", configReport(fixture).includes("on   check.docDrift"))
 
 const help = runBin(["--help"])
-check("help exits 0 and names both commands", help.code === 0 && help.stdout.includes("aiwrangler ack") && help.stdout.includes("aiwrangler override") && help.stdout.includes("does not authorize"))
+check(
+  "help exits 0 and names every command",
+  help.code === 0 && ["aiwrangler ack", "aiwrangler override", "aiwrangler loop-reset", "aiwrangler version"].every((c) => help.stdout.includes(c)) && help.stdout.includes("does not authorize"),
+)
+
+// --- the gate says its own version ---
+const pkgVersion = (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { version: string }).version
+const version = runBin(["version"])
+check("`aiwrangler version` prints the package version and nothing else", version.code === 0 && version.stdout === `${pkgVersion}\n`, JSON.stringify(version.stdout))
+check("`aiwrangler --version` prints the same", runBin(["--version"]).stdout === `${pkgVersion}\n` && runBin(["-v"]).stdout === `${pkgVersion}\n`)
+const configLines = configReport(fixture).split("\n")
+check("the config report names the package version first", configLines[0] === `aiwrangler: ${pkgVersion}`, configLines[0])
+check("and states the self-report thresholds", configLines.some((l) => l.startsWith("self-report: block at or below 0.1, review up to 0.2")), configLines.slice(0, 4).join(" | "))
+
+// --- the breaker, cleared from the terminal ---
+const loopState = join(fixture, ".aiwrangler", "loop-state.json")
+const cycles = (): number => {
+  try {
+    return (JSON.parse(readFileSync(loopState, "utf8")) as { cycles: unknown[] }).cycles.length
+  } catch {
+    return -1
+  }
+}
+const resets = (): LoopResetLedgerEntry[] => ledger().filter((e): e is LoopResetLedgerEntry => e.kind === "loop-reset")
+const stale = () =>
+  writeFileSync(
+    loopState,
+    JSON.stringify({
+      cycles: [
+        { ts: "t1", diffHash: "a".repeat(64), action: "fix", failKeys: ["SELFREPORT: brand: 9 lines."], topReasons: ["SELFREPORT agent status claim contradicts or is unsupported by the tool output"] },
+        { ts: "t2", diffHash: "a".repeat(64), action: "fix", failKeys: ["SELFREPORT: brand: 9 lines."], topReasons: ["SELFREPORT agent status claim contradicts or is unsupported by the tool output"] },
+        { ts: "t3", diffHash: "a".repeat(64), action: "human", failKeys: ["SELFREPORT: brand: 9 lines."], topReasons: ["circuit breaker: 3 consecutive wrangler cycles without progress (same diff: true, same findings: true)"] },
+      ],
+    }),
+  )
+// The checks above left retry cycles behind; start from a breaker that is not open.
+rmSync(loopState, { force: true })
+const noState = runBin(["loop-reset", "--dir", fixture, "--note", "stale breaker"])
+check("a reset with no retry cycles is refused and records nothing", noState.code !== 0 && noState.stderr.includes("no retry cycles") && resets().length === 0, noState.stderr)
+stale()
+const noNote = runBin(["loop-reset", "--dir", fixture])
+check("a reset without --note is refused: the ledger must say why", noNote.code !== 0 && noNote.stderr.includes("--note") && cycles() === 3, noNote.stderr)
+const blankNote = runBin(["loop-reset", "--dir", fixture, "--note", "   "])
+check("a blank note is no note", blankNote.code !== 0 && cycles() === 3)
+const nonTty = runBin(["loop-reset", "--dir", fixture, "--note", "stale breaker"])
+check("non-tty reset is refused", nonTty.code !== 0 && nonTty.stderr.includes("refusing") && cycles() === 3, nonTty.stderr)
+const resetYesFlag = runBin(["loop-reset", "--dir", fixture, "--note", "stale breaker", "--yes"])
+check("cli --yes does not authorize a reset", resetYesFlag.code !== 0 && resetYesFlag.stderr.includes("does not authorize") && cycles() === 3, resetYesFlag.stderr)
+check("every refusal appended no loop-reset record", resets().length === 0)
+const resetDeclined = await runInjected(["loop-reset", "--note", "stale breaker"], true, "no")
+check("tty decline resets nothing", resetDeclined.code !== 0 && resetDeclined.stderr.includes("not confirmed") && cycles() === 3 && resets().length === 0, resetDeclined.stderr)
+const accepted = await runInjected(["loop-reset", "--note", "the finding named a claim the output shows"], true, "yes")
+check("tty yes exits 0 and clears the retry cycles", accepted.code === 0 && cycles() === 0 && accepted.stdout.includes("3 retry cycle(s) cleared"), accepted.stderr + accepted.stdout)
+check("the prompt showed the findings the breaker stopped on and asked for yes", accepted.stdout.includes("circuit breaker: 3 consecutive") && accepted.stdout.includes("Type yes to confirm"), accepted.stdout)
+const reset = resets().at(-1)
+check(
+  "the ledger records the reset: kind, host, tty confirmation, note, cycles",
+  reset?.kind === "loop-reset" && reset.by === "cli" && reset.confirmation === "tty" && reset.note === "the finding named a claim the output shows" && reset.cycles === 3 && resets().length === 1,
+  JSON.stringify(reset),
+)
+const afterReset = await checkGate(fixture, { task: "cli verify breaker" })
+check("the next check starts at cycle 1: no breaker in its report", !afterReset.includes("CIRCUIT BREAKER") && cycles() === 1, afterReset.split("\n").filter((l) => l.startsWith("loop:")).join(" | "))
+const agentReset = await tools.wrangler_loop_reset.execute({}, ctx)
+check("the agent's tool still clears it, and the ledger says the agent did", stale() === undefined && agentReset.includes("reset") && resets().at(-1)?.by === "opencode" && resets().at(-1)?.confirmation === undefined, JSON.stringify(resets().at(-1)))
+const devScript = (() => {
+  try {
+    execFileSync(process.execPath, [join(root, "node_modules", "tsx", "dist", "cli.mjs"), join(root, "scripts", "loop-reset.ts"), fixture], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
+    return { code: 0, stderr: "" }
+  } catch (err) {
+    const e = err as { status?: number; stderr?: string }
+    return { code: e.status ?? 1, stderr: e.stderr ?? "" }
+  }
+})()
+check("the old developer script resets nothing and points at the command", devScript.code !== 0 && devScript.stderr.includes("aiwrangler loop-reset --note TEXT") && cycles() === 3, devScript.stderr)
 
 rmSync(fixture, { recursive: true, force: true })
 if (failures > 0) {

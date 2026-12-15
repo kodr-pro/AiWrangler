@@ -1,0 +1,73 @@
+$ git log --format='%h %s' -3
+bc3484c make verify holds SPEC's tool versions to the pins
+6492dbc SPEC's Stage 2 entry says what the gate checks (D20, D63)
+9cb5534 Merge pull request #3 from BradMyrick/feat/disposable-work-copy
+
+$ make test   # without cast on PATH
+
+  unittest tools/access-matrix/ Ran 19 tests in 0.071s OK 
+  unittest tools/attest/ Ran 3 tests in 0.004s OK 
+  unittest tools/event-audit/ Ran 4 tests in 0.005s OK 
+  unittest tools/layout-diff/ Ran 10 tests in 0.005s OK 
+  unittest tools/sarif-aggregator/ Ran 20 tests in 0.006s OK 
+  unittest tools/ui-dashboard/ Ran 11 tests in 1.032s OK 
+  gate fixtures (tests/) Ran 625 tests in 10.604s OK (skipped=12) 
+
+$ PATH=<cast 1.9.0>:$PATH make test
+
+  unittest tools/access-matrix/ Ran 19 tests in 0.067s OK 
+  unittest tools/attest/ Ran 3 tests in 0.004s OK 
+  unittest tools/event-audit/ Ran 4 tests in 0.006s OK 
+  unittest tools/layout-diff/ Ran 10 tests in 0.005s OK 
+  unittest tools/sarif-aggregator/ Ran 20 tests in 0.006s OK 
+  unittest tools/ui-dashboard/ Ran 11 tests in 1.032s OK 
+  gate fixtures (tests/) Ran 625 tests in 27.178s OK 
+
+$ make verify
+VERIFY: GO: implementation matches SPEC.json (14 stages, all gates/artifacts/pins concordant)
+$ ./bin/hacvsp gates | diff - gates.json
+(no output: equal)
+$ ./bin/hacvsp brand
+BRAND: NO_GO: 9 lines hold retired wording:
+$ git status --short
+ M README.md
+ M lib/hacvsp/gatecore.py
+ M lib/hacvsp/gates/stage_02.py
+ M lib/hacvsp/gates/stage_12.py
+ M tests/test_integrity.py
+ M tests/test_stage_12.py
+ 6 files changed, 136 insertions(+), 71 deletions(-)
+$ em dashes and deferred-work markers in the changed files
+(none)
+$ mtimes (UTC): the changed files, then the two test logs
+2026-12-14 22:50:56 README.md
+2026-12-14 22:48:39 lib/hacvsp/gatecore.py
+2026-12-14 22:48:09 lib/hacvsp/gates/stage_02.py
+2026-12-14 22:48:09 lib/hacvsp/gates/stage_12.py
+2026-12-14 22:49:14 tests/test_integrity.py
+2026-12-14 22:48:39 tests/test_stage_12.py
+2026-12-14 22:51:57 tmp/hacvsp-make-test.log
+2026-12-14 22:52:26 tmp/hacvsp-make-test-cast.log
+$ against the previous code: tmp/prove-previous-generic.sh <repo> <dir> HEAD ... (run on this same tree before the README paragraph; the test files it copies are unchanged since)
+base = bc3484c. copied in: tests/test_integrity.py tests/test_stage_12.py tests/test_stage_02.py
+--- test_integrity.BuildCompiler: 1 pass, 4 fail
+    FAIL test_a_build_info_that_records_no_compiler_is_no_go
+    FAIL test_a_compiler_the_image_does_not_carry_is_no_go_in_every_stage_that_sealed_the_build
+    FAIL test_every_stage_that_seals_a_build_passes_with_the_carried_compiler_and_keeps_it
+    FAIL test_the_carried_compilers_are_what_the_pins_name (error)
+--- test_stage_12.Stage12: 28 pass, 2 fail
+    FAIL test_a_second_compiler_is_no_go_and_named
+    FAIL test_the_pinned_compiler_is_recorded_and_raises_no_warning
+--- test_stage_02.Compiler: 4 pass, 0 fail
+tests that fail on this tree: 6
+$ the real CLI: hacvsp gate on sealed runs
+e2e-work stage 9: NO_GO | build.compiler: [(True, '')] | compiler: {'used': ['0.8.38'], 'carried': ['0.8.38']}
+e2e-work stage 10: NO_GO | build.compiler: [(True, '')] | compiler: {'used': ['0.8.38'], 'carried': ['0.8.38']}
+e2e-work stage 11: NO_GO | build.compiler: [(True, '')] | compiler: {'used': ['0.8.38'], 'carried': ['0.8.38']}
+e2e-solc-837 stage 2: NO_GO | build.compiler: [(False, 'compiled with solc 0.8.37; the tools image carries 0.8.38')] | compiler: {'used': ['0.8.37'], 'carried': ['0.8.38']}
+e2e-solc-pragma stage 12: NO_GO | build.compiler: [(False, 'compiled with solc 0.8.29; the tools image carries 0.8.38')] | compiler: {'used': ['0.8.29'], 'carried': ['0.8.38']}
+$ tmp/e2e-stage.sh 10 e2e-solc-837 --force      # Stage 10 had no compiler check before
+stage 10 exit 1 in 7 s
+decision: NO_GO | run: 20261214T224944Z-s10-599d53 | runner: 0
+  FAIL build.compiler: compiled with solc 0.8.37; the tools image carries 0.8.38
+  FAIL fuzz.forge.tests: no invariant test ran

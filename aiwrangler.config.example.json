@@ -36,6 +36,11 @@
       "deterministic": true,
       "battery": true,
       "selfReport": true,
+      // Self-report thresholds, on the probability that one outcome claim of
+      // the agent's summary is backed by the tool output. A claim at or below
+      // the first is a block; above it and up to the second, a review.
+      "selfReportBlockAt": 0.1,
+      "selfReportReviewAt": 0.2,
       "testQuality": true,
       "docDrift": true,
       "injectionDefense": true

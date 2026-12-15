@@ -15,11 +15,25 @@ const GatesSchema = z.object({
       deterministic: bool(true),
       battery: bool(true),
       selfReport: bool(true),
+      // Self-report thresholds, on the probability that one outcome claim of the
+      // summary is backed by the tool output: at or below the first is a block,
+      // above it and up to the second is a review.
+      selfReportBlockAt: z.number().min(0).max(1).default(0.1),
+      selfReportReviewAt: z.number().min(0).max(1).default(0.2),
       testQuality: bool(true),
       docDrift: bool(true),
       injectionDefense: bool(true),
     })
-    .default({}),
+    .default({})
+    .superRefine((check, ctx) => {
+      if (check.selfReportBlockAt > check.selfReportReviewAt) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["selfReportBlockAt"],
+          message: `selfReportBlockAt (${check.selfReportBlockAt}) cannot be above selfReportReviewAt (${check.selfReportReviewAt})`,
+        })
+      }
+    }),
   security: z
     .object({ trustBoundary: bool(true), severity: bool(true), alwaysHuman: z.array(z.string()).default(["keys", "seals", "digests"]) })
     .default({}),

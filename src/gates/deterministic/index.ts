@@ -40,7 +40,7 @@ export async function runDeterministic(
 const SEVERITY_ORDER: Record<string, number> = { block: 0, human: 1, review: 2 }
 
 export function formatFindings(findings: Finding[]): string {
-  if (findings.length === 0) return "no deterministic findings"
+  if (findings.length === 0) return "no findings"
   const sorted = [...findings].sort((a, b) => SEVERITY_ORDER[a.severity]! - SEVERITY_ORDER[b.severity]!)
   const bySeverity = new Map<string, Finding[]>()
   for (const f of sorted) bySeverity.set(f.severity, [...(bySeverity.get(f.severity) ?? []), f])
@@ -49,7 +49,10 @@ export function formatFindings(findings: Finding[]): string {
     out.push(`${sev.toUpperCase()} (${fs.length}):`)
     for (const f of fs) {
       out.push(`  ${f.rule} ${f.repo}/${f.file}:${f.line ?? "-"}: ${f.note}`)
-      out.push(`    | ${f.evidence}`)
+      // A finding about one claim says which; every finding quotes what it judged and what to do.
+      if (f.claim !== undefined) out.push(`    claim: ${f.claim}`)
+      for (const line of f.evidenceLines ?? [f.evidence]) out.push(`    | ${line}`)
+      if (f.hint !== undefined) out.push(`    hint: ${f.hint}`)
     }
   }
   return out.join("\n")

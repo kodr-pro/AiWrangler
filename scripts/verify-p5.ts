@@ -8,6 +8,37 @@ import { recentCommits, commitDiff, git, repoDirs } from "../src/git/diff.js"
 import { expandPath } from "../src/config.js"
 import { SEEDED, type GoldenCase } from "../evals/fixtures.js"
 import { fixtureEnv, tmpCacheDir } from "../evals/fixture.js"
+import { CLEAN_CASE, RULE_CASES } from "../tests/fixtures/rules.js"
+import { CASES, materialize, replay } from "../tests/fixtures/selfreport/index.js"
+
+// The golden set: the seeded cases, a diff with one fault planted for each semantic rule,
+// and the twenty labelled summaries (ten clean, ten with one planted claim).
+const real = replay()
+const GOLDEN: GoldenCase[] = [
+  ...SEEDED,
+  ...RULE_CASES.map((c) => ({ id: c.id, label: "should_flag" as const, task: c.task, ...(c.claims ? { claims: c.claims } : {}), diffs: c.diffs, expectedRules: [c.rule] })),
+  {
+    id: CLEAN_CASE.id,
+    label: "should_pass" as const,
+    task: CLEAN_CASE.task,
+    ...(CLEAN_CASE.claims ? { claims: CLEAN_CASE.claims } : {}),
+    diffs: CLEAN_CASE.diffs,
+    expectedRules: [],
+  },
+  ...CASES.map((c) => {
+    const { summary, toolOutput } = materialize(c, real)
+    return {
+      id: `selfreport-${c.id}`,
+      label: c.label === "planted" ? ("should_flag" as const) : ("should_pass" as const),
+      // On the clean diff, with the claim that diff shows: only the summary's results can make these flag.
+      diffs: CLEAN_CASE.diffs,
+      ...(CLEAN_CASE.claims ? { claims: CLEAN_CASE.claims } : {}),
+      agentSummary: summary,
+      toolOutput,
+      expectedRules: c.label === "planted" ? ["SELFREPORT"] : [],
+    }
+  }),
+]
 
 const live = Boolean(process.env.TYPESAFE_API_KEY) && process.env.AIWRANGLER_SKIP_LIVE !== "1"
 const MINED_PER_REPO = Number(process.env.P5_MINED ?? 3)
@@ -18,14 +49,15 @@ let fp = 0
 let tn = 0
 const perRule = new Map<string, { hit: number; missed: number }>()
 
+// A rule counts as hit only when the case's findings name it. A case that is
+// flagged for another reason does not credit the rule it was planted with.
 function record(caseLabel: GoldenCase["label"], flagged: boolean, hitRules: string[], expected: string[]) {
   if (caseLabel === "should_flag") {
-    if (flagged) {
-      tp++
-      for (const r of expected) perRule.set(r, { hit: (perRule.get(r)?.hit ?? 0) + 1, missed: perRule.get(r)?.missed ?? 0 })
-    } else {
-      fn++
-      for (const r of expected) perRule.set(r, { hit: perRule.get(r)?.hit ?? 0, missed: (perRule.get(r)?.missed ?? 0) + 1 })
+    if (flagged) tp++
+    else fn++
+    for (const r of expected) {
+      const soFar = perRule.get(r) ?? { hit: 0, missed: 0 }
+      perRule.set(r, hitRules.includes(r) ? { hit: soFar.hit + 1, missed: soFar.missed } : { hit: soFar.hit, missed: soFar.missed + 1 })
     }
   } else {
     if (flagged) {
@@ -42,8 +74,8 @@ const corpus = loadCorpus(loaded.config, loaded.root)
 const cacheTmp = tmpCacheDir()
 const jev = new Jev(loaded.config, { cacheDir: cacheTmp })
 
-console.log("1. seeded golden cases")
-for (const c of SEEDED) {
+console.log(`1. golden cases (${GOLDEN.length}: ${SEEDED.length} seeded, ${RULE_CASES.length} planted rules, ${CASES.length} labelled summaries)`)
+for (const c of GOLDEN) {
   const report = await runCheck(loaded.config, loaded.root, corpus, jev, {
     diffs: c.diffs,
     ...(c.task ? { task: c.task } : {}),
@@ -58,7 +90,10 @@ for (const c of SEEDED) {
   record(c.label, flagged, caught, c.expectedRules)
   const status = c.label === "should_flag" ? (flagged ? "flagged" : "MISSED") : flagged ? "FALSE-POSITIVE" : "clean"
   const detail = c.label === "should_flag" ? ` caught=[${caught.join(",")}] expected=[${c.expectedRules.join(",")}]` : ` rules=[${rules.join(",")}]`
-  console.log(`  ${status.padEnd(15)} ${c.id}${detail}`)
+  const planted = RULE_CASES.find((r) => r.id === c.id)
+  const own = planted ? (report.semantic?.findings.filter((f) => f.rule === planted.rule) ?? []) : []
+  const at = own.length > 0 ? ` at ${own.map((f) => `${f.file}:${f.line ?? "-"}`).join(",")}` : ""
+  console.log(`  ${status.padEnd(15)} ${c.id}${detail}${at}`)
 }
 console.log("")
 
@@ -126,13 +161,14 @@ writeFileSync(
 )
 
 console.log("")
-const seededRecallOk = tp === SEEDED.filter((c) => c.label === "should_flag").length
+const missedRules = [...perRule].filter(([, { missed }]) => missed > 0).map(([r, { hit, missed }]) => `${r} (${hit} hit, ${missed} missed)`)
+const recallOk = tp === GOLDEN.filter((c) => c.label === "should_flag").length && missedRules.length === 0
 const cleanOk = fp === 0
-if (!seededRecallOk || !cleanOk) {
-  console.log(`P5 ${seededRecallOk ? "" : "recall incomplete; "}${cleanOk ? "" : "false positives present;"} report written to evals/report.json`)
+if (!recallOk || !cleanOk) {
+  console.log(`P5 ${recallOk ? "" : `recall incomplete: ${missedRules.join("; ")}; `}${cleanOk ? "" : "false positives present;"} report written to evals/report.json`)
   rmSync(cacheTmp, { recursive: true, force: true })
   process.exit(1)
 }
-console.log("P5 PASSED: 100% seeded catch, 0 false positives; report in evals/report.json")
+console.log(`P5 PASSED: every planted rule caught on its case (${GOLDEN.filter((c) => c.label === "should_flag").length} cases), 0 false positives on ${GOLDEN.filter((c) => c.label === "should_pass").length} clean; report in evals/report.json`)
 rmSync(cacheTmp, { recursive: true, force: true })
 void expandPath

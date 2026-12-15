@@ -19,6 +19,9 @@ import {
 } from "./overrides.js"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { packageVersion } from "./version.js"
+import { PLACE_MIN } from "./gates/check/place.js"
+import type { LoopCycle, LoopState } from "./loop.js"
 
 const KIND_ORDER = ["spec", "rule", "divergence", "question", "door", "paper", "doc"] as const
 
@@ -37,9 +40,12 @@ export function configReport(dir: string): string {
   const thresholds = activeThresholds(loaded.config)
   const counts = KIND_ORDER.map((kind) => `${kind}=${sectionsOfKind(corpus, kind).length}`)
   const ruled = effectiveTruth(corpus)
+  const check = loaded.config.gates.check
   const out = [
+    `aiwrangler: ${packageVersion()}`,
     `config: ${loaded.path ?? "(defaults)"} [${loaded.source}]`,
     `model: ${loaded.config.model}  policy: ${loaded.config.activePolicy} (act>=${thresholds.actionThreshold}, review>=${thresholds.reviewThreshold})`,
+    `self-report: block at or below ${check.selfReportBlockAt}, review up to ${check.selfReportReviewAt}; a semantic finding names its line from ${PLACE_MIN}`,
     `egress: semantic=${loaded.config.egress.semantic ? "ON (task/diff/spec text goes to api.typesafe.ai)" : "OFF (deterministic only)"}`,
     "",
     "gates:",
@@ -469,22 +475,69 @@ export async function requestHumanOverride(
 }
 
 /**
- * Circuit-breaker reset (ported from the retired webui control panel).
- * Resets `.aiwrangler/loop-state.json` and audits a notice.
+ * Circuit-breaker reset: clears `.aiwrangler/loop-state.json` and records who
+ * cleared it, how the human confirmed, and why.
  */
-export function loopResetGate(dir: string, by = "agent"): string {
+export interface PlannedLoopReset {
+  ok: true
+  summary: string
+  note: string
+  /** Retry cycles that a reset clears. */
+  cycles: number
+}
+
+export type LoopResetPlan = PlannedLoopReset | { ok: false; message: string }
+
+function retryCycles(loaded: ReturnType<typeof loadConfig>): { path: string; cycles: LoopCycle[] } {
+  const path = join(expandPath(loaded.config.cache.dir, loaded.root), "loop-state.json")
+  if (!existsSync(path)) return { path, cycles: [] }
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<LoopState>
+    return { path, cycles: Array.isArray(parsed.cycles) ? parsed.cycles : [] }
+  } catch {
+    return { path, cycles: [] }
+  }
+}
+
+/** Read the retry state and build the human-facing summary. Does not write. */
+export function planLoopReset(dir: string, note: string): LoopResetPlan {
+  try {
+    const { cycles } = retryCycles(loadConfig(dir))
+    if (cycles.length === 0) return { ok: false, message: "aiwrangler: no retry cycles to reset; the circuit breaker is not open" }
+    const last = cycles[cycles.length - 1]!
+    const text = note.trim().slice(0, 500)
+    const summary = [
+      "AiWrangler: clear the retry circuit breaker?",
+      `note: ${text}`,
+      `retry cycles recorded: ${cycles.length}; latest action: ${last.action}`,
+      ...(last.topReasons.length > 0 ? ["latest findings:", ...last.topReasons.slice(0, 6).map((r) => `  - ${r}`)] : []),
+      "The agent cannot answer this prompt. Clear it only if you read the findings it stopped on.",
+    ].join("\n")
+    return { ok: true, summary, note: text, cycles: cycles.length }
+  } catch (err) {
+    return { ok: false, message: `aiwrangler loop reset error: ${err instanceof Error ? err.message : String(err)}` }
+  }
+}
+
+/**
+ * Clear the retry state. `confirmation` is set when a human approved it; the
+ * agent's tools call this without one, and the ledger says so.
+ */
+export function loopResetGate(dir: string, input: { by: string; note?: string; confirmation?: HumanConfirmation }): string {
   try {
     const loaded = loadConfig(dir)
-    const stateDir = expandPath(loaded.config.cache.dir, loaded.root)
-    const loopPath = join(stateDir, "loop-state.json")
-    if (!existsSync(loopPath)) return "no loop state to reset"
-    writeFileSync(loopPath, JSON.stringify({ cycles: [] }), "utf8")
+    const { path, cycles } = retryCycles(loaded)
+    if (!existsSync(path)) return "no loop state to reset"
+    writeFileSync(path, JSON.stringify({ cycles: [] }), "utf8")
     new Ledger(loaded.config, loaded.root).append({
       ts: new Date().toISOString(),
-      kind: "notice",
-      message: `loop state reset via ${by}`,
+      kind: "loop-reset",
+      by: input.by,
+      ...(input.note ? { note: input.note } : {}),
+      ...(input.confirmation ? { confirmation: input.confirmation } : {}),
+      cycles: cycles.length,
     })
-    return "circuit breaker reset; retry cycles cleared"
+    return cycles.length > 0 ? `circuit breaker reset; ${cycles.length} retry cycle(s) cleared` : "circuit breaker reset; no retry cycles were recorded"
   } catch (err) {
     return `aiwrangler loop reset error: ${err instanceof Error ? err.message : String(err)}`
   }

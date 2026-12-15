@@ -1,18 +1,31 @@
 #!/usr/bin/env node
-// Owner CLI for HUMAN REVIEW acks and runtime overrides.
+// Owner CLI for HUMAN REVIEW acks, runtime overrides, and the retry breaker.
 // In Cursor and opencode the MCP server asks in the editor instead.
 // --yes is rejected: a flag is not a human.
 //
 //   aiwrangler ack [--dir DIR] [--rules RULE[,RULE...]] [--note TEXT] [--diff-hash HEX]
 //   aiwrangler override [--dir DIR] [--set JSON] [--clear] [--note TEXT]
+//   aiwrangler loop-reset [--dir DIR] --note TEXT
+//   aiwrangler version
 import { realpathSync } from "node:fs"
 import { resolve } from "node:path"
 import type { Readable, Writable } from "node:stream"
 import { pathToFileURL } from "node:url"
 import { parseArgs, type ParseArgsConfig } from "node:util"
 import { confirmHuman, YES_FLAG_REFUSAL } from "./confirm.js"
-import { acknowledgeFindings, listPendingAck, planAck, planOverride, reportOverrides, resolveGateDir, writeOverrides } from "./core.js"
+import {
+  acknowledgeFindings,
+  listPendingAck,
+  loopResetGate,
+  planAck,
+  planLoopReset,
+  planOverride,
+  reportOverrides,
+  resolveGateDir,
+  writeOverrides,
+} from "./core.js"
 import { RuntimeOverridesSchema, type RuntimeOverrides } from "./overrides.js"
+import { packageVersion } from "./version.js"
 
 export interface CliIO {
   input: Readable & { isTTY?: boolean }
@@ -20,7 +33,7 @@ export interface CliIO {
   error: Writable
 }
 
-const HELP = `aiwrangler: owner commands for HUMAN REVIEW acks and runtime overrides.
+const HELP = `aiwrangler: owner commands for HUMAN REVIEW acks, runtime overrides, and the retry breaker.
 
 Inside Cursor or opencode, prefer the MCP tools: a write asks you in the
 editor (elicitation) or a desktop dialog. This CLI is the terminal path.
@@ -29,9 +42,13 @@ It asks you to type yes on a TTY. --yes does not authorize a write.
 Usage:
   aiwrangler ack [--dir DIR] [--rules RULE[,RULE...]] [--note TEXT] [--diff-hash HEX]
   aiwrangler override [--dir DIR] [--set JSON] [--clear] [--note TEXT]
+  aiwrangler loop-reset [--dir DIR] --note TEXT
+  aiwrangler version
 
 ack with no --rules lists pending human findings and the diff hash.
 override with no --set or --clear reports active overrides.
+loop-reset clears the retry circuit breaker and records why.
+version prints the package version.
 Acks bind to that diff hash and void when the diff changes.
 Overrides expire on the next PASS verdict.
 `
@@ -212,6 +229,54 @@ async function runOverride(argv: string[], io: CliIO): Promise<number> {
   return isGateError(text) ? 1 : 0
 }
 
+async function runLoopReset(argv: string[], io: CliIO): Promise<number> {
+  let flags: ReturnType<typeof parseArgs>
+  try {
+    flags = readFlags(argv, {
+      dir: { type: "string" },
+      note: { type: "string" },
+      yes: { type: "boolean", default: false },
+      help: { type: "boolean", default: false },
+    })
+  } catch (err) {
+    emit(io.error, `aiwrangler: ${err instanceof Error ? err.message : String(err)}`)
+    emit(io.error, HELP)
+    return 1
+  }
+  if (flags.values.help === true) {
+    emit(io.output, HELP)
+    return 0
+  }
+  if (flags.values.yes === true) {
+    emit(io.error, YES_FLAG_REFUSAL)
+    return 1
+  }
+  const note = typeof flags.values.note === "string" ? flags.values.note : undefined
+  // A reset overrides the gate's judgment that the agent is stuck; the ledger says why.
+  if (note === undefined || note.trim().length === 0) {
+    emit(io.error, "aiwrangler: loop-reset needs --note TEXT saying why the breaker is cleared; nothing was reset")
+    return 1
+  }
+  const dir = resolveGateDir(typeof flags.values.dir === "string" ? flags.values.dir : undefined)
+  const planned = planLoopReset(dir, note)
+  if (!planned.ok) {
+    emit(io.error, planned.message)
+    return 1
+  }
+  const confirmed = await confirmHuman({
+    prompt: planned.summary + "\nType yes to confirm: ",
+    input: io.input,
+    output: io.output,
+  })
+  if (!confirmed.ok) {
+    emit(io.error, confirmed.message)
+    return 1
+  }
+  const text = loopResetGate(dir, { by: "cli", note: planned.note, confirmation: confirmed.confirmation })
+  emit(isGateError(text) ? io.error : io.output, text)
+  return isGateError(text) ? 1 : 0
+}
+
 export async function runCli(argv: string[], io?: Partial<CliIO>): Promise<number> {
   const full: CliIO = {
     input: io?.input ?? process.stdin,
@@ -223,8 +288,19 @@ export async function runCli(argv: string[], io?: Partial<CliIO>): Promise<numbe
     emit(full.output, HELP)
     return cmd === undefined ? 1 : 0
   }
+  // The package version and nothing else: HACVSP's make verify reads it in one line.
+  if (cmd === "version" || cmd === "--version" || cmd === "-v") {
+    try {
+      emit(full.output, packageVersion())
+      return 0
+    } catch (err) {
+      emit(full.error, `aiwrangler: ${err instanceof Error ? err.message : String(err)}`)
+      return 1
+    }
+  }
   if (cmd === "ack") return runAck(rest, full)
   if (cmd === "override") return runOverride(rest, full)
+  if (cmd === "loop-reset") return runLoopReset(rest, full)
   emit(full.error, `aiwrangler: unknown command '${cmd}'`)
   emit(full.error, HELP)
   return 1

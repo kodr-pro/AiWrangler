@@ -110,8 +110,14 @@ check(
 const cfg = await client.callTool({ name: "wrangler_config", arguments: { dir: fixture } })
 const cfgText = (cfg.content as { type: string; text: string }[])[0]!.text
 check("config discovers fixture", cfgText.includes("[discovered]"), cfgText.split("\n")[0])
+check("config reports the package version, and nothing but it on that line", cfgText.split("\n")[0] === `aiwrangler: ${pkgVersion}`, cfgText.split("\n")[0])
+check("config states the self-report thresholds", cfgText.includes("self-report: block at or below 0.1, review up to 0.2"), cfgText.split("\n").slice(0, 5).join(" | "))
 check("corpus summary counts sections", cfgText.includes("spec=") && /\brule=\d+/.test(cfgText) && !cfgText.includes("spec=0"))
 check("egress off reported", cfgText.includes("semantic=OFF"))
+const checkTool = listed.tools.find((t) => t.name === "wrangler_check")
+const resetTool = listed.tools.find((t) => t.name === "wrangler_loop_reset")
+check("the check tool says each status claim is judged on its own", (checkTool?.description ?? "").includes("judged on its own") && (checkTool?.description ?? "").includes("lines of the output that speak to it"))
+check("the reset tool names the owner's terminal command", (resetTool?.description ?? "").includes("aiwrangler loop-reset --note TEXT"))
 
 // dir-less call falls back to the server's startup root (evals/corpus)
 const none = await client.callTool({ name: "wrangler_config", arguments: {} })
@@ -222,18 +228,29 @@ check("docDrift stays on after declined override", ((cfgStill.content as { text:
 
 // --- circuit breaker: repeated identical findings escalate, loop reset clears ---
 let escalated = false
+let breakerText = ""
 for (let i = 0; i < 4; i++) {
   const rep = await client.callTool({ name: "wrangler_check", arguments: { dir: fixture, task: "mcp verify breaker" } })
   const t = (rep.content as { text: string }[])[0]!.text
   if (t.includes("CIRCUIT BREAKER OPEN")) {
     escalated = true
+    breakerText = t
     break
   }
 }
 check("repeated findings open the circuit breaker", escalated)
+check("the breaker's message names the command that clears it", breakerText.includes("aiwrangler loop-reset --note TEXT"), breakerText.split("\n").filter((l) => l.includes("circuit breaker")).join(" | "))
 
+const resetsBefore = ledgerEntries().filter((entry) => entry.kind === "loop-reset").length
 const reset = await client.callTool({ name: "wrangler_loop_reset", arguments: { dir: fixture } })
-check("loop reset reported", ((reset.content as { text: string }[])[0]!.text).includes("reset"))
+const resetText = (reset.content as { text: string }[])[0]!.text
+check("loop reset reported", resetText.includes("reset") && resetText.includes("retry cycle(s) cleared"), resetText)
+const resetEntry = ledgerEntries().filter((entry) => entry.kind === "loop-reset").at(-1)
+check(
+  "the agent's reset is in the ledger as the agent's: host mcp, no human confirmation",
+  ledgerEntries().filter((entry) => entry.kind === "loop-reset").length === resetsBefore + 1 && resetEntry?.by === "mcp" && resetEntry.confirmation === undefined,
+  JSON.stringify(resetEntry),
+)
 const postReset = await client.callTool({ name: "wrangler_check", arguments: { dir: fixture, task: "mcp verify breaker" } })
 const postResetText = (postReset.content as { text: string }[])[0]!.text
 check("breaker closed after reset", postResetText.includes("RULE-10") && !postResetText.includes("CIRCUIT BREAKER OPEN"))

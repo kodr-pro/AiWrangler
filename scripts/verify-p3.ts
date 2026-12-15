@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { loadConfig } from "../src/config.js"
@@ -6,7 +6,8 @@ import { loadCorpus } from "../src/groundtruth/corpus.js"
 import { parseUnifiedDiff } from "../src/git/diff.js"
 import { stripCommentsAndStrings } from "../src/gates/check/injection.js"
 import { selectRootCauseHeuristic } from "../src/gates/check/errors.js"
-import { LoopTracker } from "../src/loop.js"
+import { LoopTracker, diffFingerprint, reportFingerprint } from "../src/loop.js"
+import { progressMessage } from "../src/gates/check/run.js"
 import { Jev } from "../src/jev/client.js"
 import { runCheck } from "../src/gates/check/run.js"
 import type { RepoDiff } from "../src/types.js"
@@ -56,26 +57,54 @@ console.log("")
 
 console.log("3. circuit breaker")
 const tmp = mkdtempSync(join(tmpdir(), "aw-loop-"))
+const record = (tracker: LoopTracker, diffHash: string, failKeys: string[], action = "fix") =>
+  tracker.record({ ts: new Date().toISOString(), diffHash, action, failKeys, topReasons: failKeys })
+const two = ["SELFREPORT: brand: 9 lines.", "SELFREPORT: make verify: GO."]
 const tracker = new LoopTracker(join(tmp, "loop.json"))
-const reasons = ["RULE-1 silent default in src/parse.rs"]
-let escalate = false
+const seen: string[] = []
 for (let i = 0; i < 4; i++) {
-  const v = tracker.evaluate("hash-x", reasons, 3)
-  tracker.record({ ts: new Date().toISOString(), diffHash: "hash-x", action: "fix", topReasons: reasons })
-  if (v.escalate) escalate = true
+  const v = tracker.evaluate("hash-x", two, 3)
+  seen.push(`${v.cycle}${v.escalate ? "!" : ""}`)
+  record(tracker, "hash-x", two)
 }
-check("escalates at max cycles on repeated diff", escalate)
-const tracker2 = new LoopTracker(join(tmp, "loop2.json"))
-let escalated2 = false
-for (let i = 0; i < 4; i++) {
-  const v = tracker2.evaluate(`hash-${i}`, ["RULE-1 silent default in src/parse.rs"], 3)
-  tracker2.record({ ts: new Date().toISOString(), diffHash: `hash-${i}`, action: "fix", topReasons: ["RULE-1 silent default in src/parse.rs"] })
-  if (v.escalate) escalated2 = true
-}
-check("escalates on same-findings even with changing diffs", escalated2)
-const tracker3 = new LoopTracker(join(tmp, "loop3.json"))
-const fresh = tracker3.evaluate("hash-a", ["x"], 3)
-check("fresh tracker starts at cycle 1, no escalate", fresh.cycle === 1 && !fresh.escalate)
+check("opens at the third cycle without progress, and stays open", seen.join(",") === "1,2,3!,4!", seen.join(","))
+const shrinking = new LoopTracker(join(tmp, "loop-shrink.json"))
+check("a first cycle is 1", shrinking.evaluate("hash-s", ["a", "b", "c"], 3).cycle === 1)
+record(shrinking, "hash-s", ["a", "b", "c"])
+const afterFix = shrinking.evaluate("hash-s", ["a", "b"], 3)
+check("fixing one of two failing claims on the same diff gives cycle 1", afterFix.cycle === 1 && !afterFix.escalate, `cycle ${afterFix.cycle}`)
+check("and says how many resolved", afterFix.resolved?.gone === 1 && afterFix.resolved?.before === 3, JSON.stringify(afterFix.resolved))
+const claimsOnly = ["SELFREPORT: brand: 9 lines.", "SELFREPORT: make verify: GO.", "SELFREPORT: Tests pass."]
+const shrink2 = new LoopTracker(join(tmp, "loop-claims.json"))
+record(shrink2, "hash-c", claimsOnly)
+const oneResolved = shrink2.evaluate("hash-c", claimsOnly.slice(0, 2), 3)
+check(`the message reads "1 of 3 claims resolved"`, oneResolved.resolved !== undefined && progressMessage(oneResolved.resolved, claimsOnly.slice(0, 2)) === "1 of 3 claims resolved", progressMessage(oneResolved.resolved ?? { gone: 0, before: 0 }, claimsOnly))
+record(shrink2, "hash-c", claimsOnly.slice(0, 2))
+const sameAgain = shrink2.evaluate("hash-c", claimsOnly.slice(0, 2), 3)
+check("the next unchanged cycle counts: 2", sameAgain.cycle === 2 && !sameAgain.escalate)
+check("the cycles carry the failing set, and no report hash without a self-report", shrink2.history.every((c) => Array.isArray(c.failKeys) && c.reportHash === undefined))
+check(
+  "the report hash follows the summary and the output; the diff hash does not",
+  reportFingerprint("a", "b") !== reportFingerprint("a", "c") && reportFingerprint("a", "b") !== reportFingerprint("b", "b") && diffFingerprint("d") === diffFingerprint("d"),
+)
+const swapped = new LoopTracker(join(tmp, "loop-swap.json"))
+record(swapped, "hash-w", ["a", "b"])
+check("a finding swapped for another is a new situation, not a repeat", swapped.evaluate("hash-w", ["a", "c"], 3).cycle === 1)
+record(swapped, "hash-w", ["a", "b"])
+check("a changed diff always counts as progress, even with the same findings", swapped.evaluate("hash-w2", ["a", "b"], 3).cycle === 1)
+record(swapped, "hash-w", ["a", "b"])
+record(swapped, "hash-w", ["a", "b"])
+const open = swapped.evaluate("hash-w", ["a", "b"], 3)
+check("the breaker's message names the owner's command", open.escalate && (open.reason ?? "").includes("aiwrangler loop-reset --note TEXT"), open.reason)
+const legacy = new LoopTracker(join(tmp, "loop-legacy.json"))
+writeFileSync(join(tmp, "loop-legacy.json"), JSON.stringify({ cycles: [{ ts: "t", diffHash: "h", action: "fix", topReasons: ["x"] }] }))
+const legacyTracker = new LoopTracker(join(tmp, "loop-legacy.json"))
+check("a cycle written by an older version, with no failing set, does not count as a repeat", legacyTracker.evaluate("h", ["x"], 3).cycle === 1)
+const broken = new LoopTracker(join(tmp, "loop-broken.json"))
+check("an unreadable state file starts empty", broken.history.length === 0)
+rmSync(tmp, { recursive: true, force: true })
+console.log("")
+
 rmSync(tmp, { recursive: true, force: true })
 console.log("")
 

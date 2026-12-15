@@ -3,6 +3,55 @@ import { dirname } from "node:path"
 import type { Config } from "./config.js"
 import { expandPath } from "./config.js"
 
+/** What the ledger keeps of one finding: everything the finding knew. */
+export interface LedgerFinding {
+  rule: string
+  severity: string
+  subject: string
+  acknowledged?: boolean
+  kind?: string
+  note?: string
+  evidence?: string
+  /** The sentence that was judged, for a finding about one claim of the summary. */
+  claim?: string
+  noul?: number
+  evidenceLines?: string[]
+  file?: string
+  line?: number | null
+  hint?: string
+}
+
+export interface LedgerVerdict {
+  question: string
+  noul: number
+  /** What the probability is the probability of. */
+  label?: string
+  subject?: string
+}
+
+export interface LedgerSelfReport {
+  claimsJudged: number
+  claimsLeftOut: number
+  failing: string[]
+  toolOutput: { shown: number; total: number; truncated: boolean; linesCut: number }
+  claims: {
+    index: number
+    claim: string
+    isResult: number
+    /** Both readings of the statement call it a result. */
+    resultAgreed: boolean
+    same: number
+    different: number
+    absent: number
+    /** What the verdict rests on: `output`, `absent`, `named-check`, or `one-reading`. */
+    basis: string
+    /** The reading of the output as a whole, when a named check rescued the claim. */
+    outputSame?: number
+    verdict: string
+    evidenceLines: string[]
+  }[]
+}
+
 export interface GateLedgerEntry {
   ts: string
   kind: "plan" | "check"
@@ -10,14 +59,29 @@ export interface GateLedgerEntry {
   corpusHash: string
   action: string
   usage?: { inputTokens: number; outputTokens: number }
-  findings: { rule: string; severity: string; subject: string; acknowledged?: boolean }[]
-  verdicts?: { question: string; noul: number }[]
+  findings: LedgerFinding[]
+  verdicts?: LedgerVerdict[]
   reasons?: string[]
   sessionID?: string
   diffHash?: string
   files?: { repo: string; path: string; added: number; removed: number }[]
   examinedFiles?: number | null
   overridesActive?: boolean
+  /** Characters of the agent summary, when one was given. */
+  agentSummaryChars?: number
+  toolOutputChars?: number
+  /** Characters of the tool output the model saw. Less than `toolOutputChars` when it was cut. */
+  toolOutputShownChars?: number
+  /** The thresholds every verdict was read with. */
+  thresholds?: {
+    actionThreshold: number
+    reviewThreshold: number
+    selfReportBlockAt: number
+    selfReportReviewAt: number
+    placeMin: number
+  }
+  /** The self-report check, claim by claim. */
+  selfReport?: LedgerSelfReport
 }
 
 export interface NoticeLedgerEntry {
@@ -59,7 +123,20 @@ export interface AckLedgerEntry {
   confirmation?: HumanConfirmation
 }
 
-export type LedgerEntry = GateLedgerEntry | NoticeLedgerEntry | OverrideLedgerEntry | AckLedgerEntry
+export interface LoopResetLedgerEntry {
+  ts: string
+  kind: "loop-reset"
+  /** `cli`, `mcp`, or `opencode`. */
+  by: string
+  /** Why the breaker was cleared. */
+  note?: string
+  /** How the human confirmed. Absent when the agent's tool cleared it. */
+  confirmation?: HumanConfirmation
+  /** Retry cycles that were cleared. */
+  cycles: number
+}
+
+export type LedgerEntry = GateLedgerEntry | NoticeLedgerEntry | OverrideLedgerEntry | AckLedgerEntry | LoopResetLedgerEntry
 
 export type LedgerKind = LedgerEntry["kind"]
 

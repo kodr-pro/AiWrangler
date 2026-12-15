@@ -74,4 +74,10 @@ export interface Finding {
   confidence?: number
   noul?: number
   acknowledged?: boolean
+  /** The sentence that was judged, when the finding is about one claim of the summary. */
+  claim?: string
+  /** Up to three lines that mark the place or speak to the claim, as text. */
+  evidenceLines?: string[]
+  /** What to do about the finding. */
+  hint?: string
 }

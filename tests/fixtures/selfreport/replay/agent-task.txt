@@ -1,0 +1,1 @@
+Branch feat/verdict-guards, commit 3: the compiler check for every stage that seals a build. The owner left the choice to the agent on 2026-12-14 ("whatever is best is fine") for stages 9, 10 and 11, which sealed a build with no check on its compiler.

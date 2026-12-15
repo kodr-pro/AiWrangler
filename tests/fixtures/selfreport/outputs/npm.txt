@@ -1,0 +1,36 @@
+$ npm test
+
+> api@2.3.0 test
+> vitest run
+
+ RUN  v3.2.4 /repo/api
+
+ ✓ src/parse.test.ts (18 tests) 412ms
+ ✓ src/auth.test.ts (11 tests) 208ms
+ ✓ src/util.test.ts (7 tests) 95ms
+
+ Test Files  3 passed (3)
+      Tests  36 passed (36)
+   Start at  09:14:02
+   Duration  2.31s (transform 412ms, setup 88ms, collect 1.02s, tests 715ms)
+
+$ npx tsc --noEmit
+(no output: 0 errors)
+
+$ npx eslint src --max-warnings 0
+(no output: 0 errors, 0 warnings)
+
+$ npm run build
+
+> api@2.3.0 build
+> tsup
+
+ESM dist/index.js        18.42 KB
+ESM dist/index.js.map     6.10 KB
+ESM ⚡️ Build success in 320ms
+
+$ npm ls --depth=0
+api@2.3.0 /repo/api
+├── hono@4.13.18
+├── zod@3.25.76
+└── typescript@5.9.2

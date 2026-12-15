@@ -5,7 +5,11 @@ import { sha256Hex } from "./hash.js"
 export interface LoopCycle {
   ts: string
   diffHash: string
+  /** Hash of the agent summary and the tool output the self-report judged. */
+  reportHash?: string
   action: string
+  /** One key per finding that has to be fixed. A cycle without progress has the same keys as the one before. */
+  failKeys?: string[]
   topReasons: string[]
 }
 
@@ -16,13 +20,26 @@ export interface LoopState {
 export interface LoopVerdict {
   cycle: number
   repeatedDiff: boolean
+  sameFindings: boolean
   escalate: boolean
+  /** Set when an earlier diff saw more findings: how many of them are gone. */
+  resolved?: { gone: number; before: number }
   reason?: string
 }
+
+/** What the owner types to clear the breaker. Named in the breaker's message. */
+export const LOOP_RESET_COMMAND = "aiwrangler loop-reset --note TEXT"
 
 export function diffFingerprint(diffText: string): string {
   return sha256Hex(diffText)
 }
+
+/** Fingerprint of what the self-report judged: the summary and the tool output. */
+export function reportFingerprint(agentSummary: string, toolOutput: string): string {
+  return sha256Hex(JSON.stringify([agentSummary, toolOutput]))
+}
+
+const sameSet = (a: string[], b: string[]): boolean => a.length === b.length && a.every((k, i) => k === b[i])
 
 export class LoopTracker {
   private path: string
@@ -33,7 +50,8 @@ export class LoopTracker {
     this.state = { cycles: [] }
     if (existsSync(statePath)) {
       try {
-        this.state = JSON.parse(readFileSync(statePath, "utf8")) as LoopState
+        const parsed = JSON.parse(readFileSync(statePath, "utf8")) as Partial<LoopState>
+        this.state = { cycles: Array.isArray(parsed.cycles) ? parsed.cycles : [] }
       } catch {
         this.state = { cycles: [] }
       }
@@ -52,51 +70,47 @@ export class LoopTracker {
 
   reset(): void {
     this.state = { cycles: [] }
-    if (existsSync(this.path)) mkdirSync(dirname(this.path), { recursive: true })
+    mkdirSync(dirname(this.path), { recursive: true })
     writeFileSync(this.path, JSON.stringify(this.state), "utf8")
   }
 
-  evaluate(diffHash: string, reasons: string[], maxCycles: number): LoopVerdict {
+  /**
+   * A cycle is without progress only when the diff and the set of findings are
+   * both those of the cycle before. A changed diff, or any finding gained,
+   * lost, or moved, starts the count again.
+   */
+  evaluate(diffHash: string, failKeys: string[], maxCycles: number): LoopVerdict {
     const last = this.state.cycles[this.state.cycles.length - 1]
-    if (!last) return { cycle: 1, repeatedDiff: false, escalate: false }
+    if (!last) return { cycle: 1, repeatedDiff: false, sameFindings: false, escalate: false }
 
+    const before = last.failKeys ?? []
     const repeatedDiff = last.diffHash === diffHash
-    const reasonsOverlap =
-      reasons.filter((r) => last.topReasons.some((prev) => overlapTokens(prev, r) > 0.5)).length >=
-      Math.min(2, reasons.length)
+    const sameFindings = sameSet(before, failKeys)
+    const cycle = repeatedDiff && sameFindings ? this.consecutiveStalls(diffHash, failKeys) + 1 : 1
+    const gone = before.filter((k) => !failKeys.includes(k)).length
+    const resolved = repeatedDiff && gone > 0 ? { gone, before: before.length } : undefined
 
-    const cycle = repeatedDiff || reasonsOverlap ? this.consecutiveCount(diffHash, reasons) + 1 : 1
     if (cycle >= maxCycles) {
       return {
         cycle,
         repeatedDiff,
+        sameFindings,
         escalate: true,
-        reason: `circuit breaker: ${cycle} consecutive wrangler cycles without progress (repeated diff: ${repeatedDiff}, same findings: ${reasonsOverlap}); stop retrying and surface to the user`,
+        reason:
+          `circuit breaker: ${cycle} consecutive wrangler cycles without progress (same diff: ${repeatedDiff}, same findings: ${sameFindings}); ` +
+          `stop retrying and surface to the user. The owner can clear it with: ${LOOP_RESET_COMMAND}`,
       }
     }
-    return { cycle, repeatedDiff, escalate: false }
+    return { cycle, repeatedDiff, sameFindings, escalate: false, ...(resolved ? { resolved } : {}) }
   }
 
-  private consecutiveCount(diffHash: string, reasons: string[]): number {
+  private consecutiveStalls(diffHash: string, failKeys: string[]): number {
     let n = 0
     for (let i = this.state.cycles.length - 1; i >= 0; i--) {
       const c = this.state.cycles[i]!
-      if (c.diffHash === diffHash || reasonsOverlap(c.topReasons, reasons)) n++
+      if (c.diffHash === diffHash && sameSet(c.failKeys ?? [], failKeys)) n++
       else break
     }
     return n
   }
-}
-
-function overlapTokens(a: string, b: string): number {
-  const ta = new Set(a.toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length > 3))
-  const tb = new Set(b.toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length > 3))
-  if (ta.size === 0 || tb.size === 0) return 0
-  let shared = 0
-  for (const t of tb) if (ta.has(t)) shared++
-  return shared / Math.max(ta.size, tb.size)
-}
-
-function reasonsOverlap(a: string[], b: string[]): boolean {
-  return b.some((r) => a.some((prev) => overlapTokens(prev, r) > 0.5))
 }

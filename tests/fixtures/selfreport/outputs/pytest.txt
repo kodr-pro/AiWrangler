@@ -1,0 +1,29 @@
+$ pytest -q
+...........ss................                                    [100%]
+=============================== warnings summary ===============================
+tests/test_gate.py: 1 DeprecationWarning: datetime.utcnow() is deprecated
+================= 34 passed, 2 skipped, 1 warning in 4.12s ==================
+
+$ ruff check src tests
+All checks passed.
+
+$ mypy src
+Success: no issues found in 14 source files
+
+$ python -m build
+* Creating isolated environment: venv+pip...
+* Installing packages in isolated environment:
+  - hatchling
+* Getting build dependencies for sdist...
+* Building editable wheel
+Successfully built pyfc-1.6.0.tar.gz and pyfc-1.6.0-py3-none-any.whl
+
+$ ./bin/pyfc gates
+GATES: NO_GO: stage 12 names a compiler the pins do not carry
+  FAIL build.compiler: compiled with solc 0.8.37; the pins name 0.8.38
+  PASS spec.layout: 14 stages, all gates concordant
+
+$ git diff --stat
+ pyfc/gate.py           | 22 ++++++++++++++--------
+ tests/test_gate.py      |  9 +++++++++
+ 2 files changed, 31 insertions(+), 8 deletions(-)

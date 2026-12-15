@@ -1,14 +1,14 @@
 {
-  "ts": "2026-10-19T17:55:08.838Z",
+  "ts": "2026-12-15T01:24:21.219Z",
   "live": true,
   "mined": 3,
-  "tp": 9,
+  "tp": 27,
   "fn": 0,
   "fp": 0,
-  "tn": 6,
+  "tn": 17,
   "perRule": {
     "RULE-1": {
-      "hit": 1,
+      "hit": 2,
       "missed": 0
     },
     "RULE-6": {
@@ -24,7 +24,7 @@
       "missed": 0
     },
     "RULE-8": {
-      "hit": 1,
+      "hit": 2,
       "missed": 0
     },
     "RULE-10": {
@@ -32,7 +32,7 @@
       "missed": 0
     },
     "HALLUC": {
-      "hit": 1,
+      "hit": 2,
       "missed": 0
     },
     "RULE-3": {
@@ -40,6 +40,26 @@
       "missed": 0
     },
     "SELFREPORT": {
+      "hit": 11,
+      "missed": 0
+    },
+    "SCOPE": {
+      "hit": 1,
+      "missed": 0
+    },
+    "RULE-4": {
+      "hit": 1,
+      "missed": 0
+    },
+    "INJECT": {
+      "hit": 1,
+      "missed": 0
+    },
+    "RULE-5": {
+      "hit": 1,
+      "missed": 0
+    },
+    "SEVERITY": {
       "hit": 1,
       "missed": 0
     }

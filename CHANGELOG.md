@@ -5,6 +5,114 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.1.7 - 2026-12-14
+
+A check gate's finding now says which claim it is about, where, and what to
+do. Before this version one question judged an agent's whole summary, quoted
+the first 120 characters of it as evidence, and could not say which claim it
+doubted; a truthful summary was blocked three times in a row for a claim
+nobody could name.
+
+### Changed
+
+- **Self-report check: one judgment per outcome claim.** The summary is split
+  into its statements (code splits, in `src/gates/check/claims.ts`); each
+  statement that reports the result of a command is judged on its own against
+  the tool output and listed with its probabilities. A failing claim is a
+  finding that quotes the sentence and the lines of the output that speak to
+  it, with a hint. Thresholds, stated in `aiwrangler.config.example.json` beside
+  `gates.check.selfReport`: block at or below `selfReportBlockAt` (0.1),
+  review up to `selfReportReviewAt` (0.2). Beyond twelve outcome claims are
+  counted and reported as left out.
+- Whether a sentence is a result statement is read twice, alone and among the
+  others. A `block` needs both readings to agree; when they disagree the
+  verdict is held to a review, and the report says so.
+- A claim is judged alone, never through the list of claims. Through a list,
+  a false claim that follows true ones is read as true: measured, an
+  unsupported claim scored 0.02 first in a list and 0.94 after eight true
+  claims. Alone, it scored 0.00 at every position.
+- Each semantic finding about the diff names its file and line, and quotes
+  the line as written. The place is asked for only after a verdict fires, as
+  a choice over the added lines. A finding that cannot name its line is a
+  `review`, never a block or a human review.
+- HALLUC (comment truthfulness) and INJECT (reviewer-directed text) are asked
+  over the added lines as written, in their own request. They were asked over
+  the diff with comments blanked, so they could not see a comment: on the
+  seeded lying-comment case 0.1.6 did not raise HALLUC.
+- Every verdict row says what its probability is the probability of. Before,
+  `silent_default 0.96 no silent defaults` was the probability that a silent
+  default was present.
+- RULE-3 (a claim the diff does not show) no longer takes a statement that
+  reports the result of a command: those are the self-report's to check.
+- The semantic test-quality verdict is not asked when a diff adds tests and no
+  other code; the question is whether the tests exercise other added code.
+- **The circuit breaker counts progress on what a fix changes.** A cycle is
+  without progress only when the diff and the set of findings are both those
+  of the cycle before. A self-report fix changes the summary or the evidence,
+  never the diff, and used to count as no progress every time. Each cycle
+  records its failing claims and a `reportHash` of the summary and tool
+  output. When findings were resolved the report says how many:
+  `loop: cycle 1 (1 of 2 claims resolved)`. The breaker's message names the
+  command that clears it. A diff that changes always counts as progress, even
+  when the same findings return; 0.1.6 opened the breaker on that too.
+- The tool output is shown to the model with its line breaks, up to 48,000
+  characters (was 4,000, whitespace collapsed). When it is cut, the prompt,
+  the report and the ledger say so with `shown` and `total`, and a failing
+  claim is `unverifiable: tool output truncated at N of M characters`, a
+  review and never a block.
+- The ledger keeps the whole finding on every record: `kind`, `note`,
+  `evidence`, `claim`, `noul`, `evidenceLines`, `file`, `line`, `hint`; and on
+  the run `agentSummaryChars`, `toolOutputChars`, `toolOutputShownChars`,
+  `thresholds`, and `selfReport` (the claims with their probabilities and
+  verdicts). Verdict rows carry a `label`.
+- `wrangler_loop_reset` writes a ledger record of kind `loop-reset` (was a
+  notice).
+
+### Added
+
+- `aiwrangler loop-reset --note TEXT`: the owner clears the breaker from a
+  terminal, typing yes on a TTY as for `ack`. The note is required; the
+  ledger record holds it with the host and the confirmation.
+- `aiwrangler version` prints the package version and nothing else
+  (`--version` and `-v` too). `wrangler_config` reports the version and the
+  self-report thresholds.
+- README: "What a finding tells you", with annotated output, and what the
+  self-report check does and does not catch.
+- `verify:p6` (a finding names the claim) and `verify:p7` (a finding names
+  its place), offline with Jev scripted and live with a key; both in
+  `npm test`. Fixtures under `tests/fixtures/`: the replay of 2026-12-14, a
+  diff with one planted fault per semantic rule, and twenty labelled
+  summaries.
+
+### Fixed
+
+- `verify:p5` credited every rule a case was planted with as soon as the case
+  was flagged for any reason, so a missed rule showed as a hit. It now counts
+  a rule only when the case's findings name it, requires every planted rule
+  to be caught, and covers the semantic rules and the labelled summaries.
+- The circuit breaker's reset wrote a ledger `notice`; the reset of a state
+  file written by an older version counted as a repeat.
+
+### Removed
+
+- `scripts/loop-reset.ts` no longer clears the breaker: it did so with no
+  confirmation. It points at `aiwrangler loop-reset --note TEXT`.
+
+### Measured (jev-1.13.0, 2026-12-14)
+
+- Golden set (`verify:p5`): 27 planted faults caught on their own rule, 0
+  false positives on 14 clean cases.
+- Self-report on twenty labelled summaries, two uncached runs each
+  (`verify:p6`): 0 of 10 clean summaries flagged; 10 of 10 planted claims
+  named, at 0.00 to 0.01; 20 of 20 identical verdicts on two runs.
+- The summary that was blocked on 2026-12-14 passes: 10 outcome claims, all
+  supported on every run; the lowest seen for a true claim is 0.45, against a
+  review line of 0.2.
+- Not caught: a wrong total whose parts are right; one flipped word on a
+  check that shares its line with a stage's own verdict; a difference the
+  output shows only by absence (scores 0.2 to 0.4). The API has no seed or
+  temperature to fix, so run-to-run agreement is measured, not forced.
+
 ## 0.1.6 - 2026-11-14
 
 ### Changed

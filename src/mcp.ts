@@ -79,11 +79,11 @@ server.registerTool(
   "wrangler_check",
   {
     description:
-      "AiWrangler post-generation gate. Call BEFORE declaring a task done (and after each substantive revision). Runs deterministic checks (review rules, em dashes, deferred-work discipline, pub-API surface, test discipline) plus a Jev semantic battery (claims vs diff, scope discipline, silent defaults, comment truthfulness, spec contradictions, self-report verification) against the dirty files across all tracked repos. Returns PASS / FIX REQUIRED (with a cited, actionable fix list) / HUMAN REVIEW / DEGRADED. Fix every cited finding and re-run until PASS. Pass agent_summary and tool_output to have your status claims verified too.",
+      "AiWrangler post-generation gate. Call BEFORE declaring a task done (and after each substantive revision). Runs deterministic checks (review rules, em dashes, deferred-work discipline, pub-API surface, test discipline) plus a Jev semantic battery (claims vs diff, scope discipline, silent defaults, comment truthfulness, spec contradictions, self-report verification) against the dirty files across all tracked repos. Returns PASS / FIX REQUIRED (with a cited, actionable fix list) / HUMAN REVIEW / DEGRADED. Fix every cited finding and re-run until PASS. Pass agent_summary and tool_output to have your status claims verified: each outcome claim of the summary is judged on its own against the output and listed with its probability; a claim the output contradicts or does not show is a finding that quotes your sentence and the lines of the output that speak to it. Pass the output whole: up to 48,000 characters are read, and a cut output makes a failing claim unverifiable (a review), never a block.",
     inputSchema: {
       task: z.string().optional().describe("the task being implemented (improves scope and spec checks)"),
-      agent_summary: z.string().optional().describe("your summary of what you did and its status (e.g. 'tests pass, lint clean')"),
-      tool_output: z.string().optional().describe("the raw output of the build/test commands you ran, for self-report verification"),
+      agent_summary: z.string().optional().describe("your summary of what you did and its status (e.g. 'tests pass, lint clean'). State each result of a command you ran as its own sentence: results are checked one sentence at a time"),
+      tool_output: z.string().optional().describe("the raw output of the build/test commands you ran, for self-report verification. Keep its line breaks and the command lines: a claim is reported with the lines that speak to it"),
       cargo: z.boolean().optional().describe("also run cargo check on dirty repos"),
       tests: z.boolean().optional().describe("also run cargo test on dirty repos (implies cargo)"),
       dir: dirArg,
@@ -223,11 +223,11 @@ server.registerTool(
   "wrangler_loop_reset",
   {
     description:
-      "AiWrangler circuit-breaker reset. Call ONLY after the user has decided the repeated findings are not making progress: it clears the retry loop state so the next check starts fresh, and audits a notice. No-op when there is no loop state.",
+      "AiWrangler circuit-breaker reset. Call ONLY after the user has decided the repeated findings are not making progress: it clears the retry loop state so the next check starts fresh, and records the reset in the ledger. No-op when there is no loop state. The owner can also clear it from a terminal with `aiwrangler loop-reset --note TEXT`, which asks them to type yes.",
     inputSchema: { dir: dirArg },
   },
   async ({ dir }) => ({
-    content: [{ type: "text", text: safe(() => loopResetGate(resolveGateDir(dir), "mcp")) }],
+    content: [{ type: "text", text: safe(() => loopResetGate(resolveGateDir(dir), { by: "mcp" })) }],
   }),
 )
 

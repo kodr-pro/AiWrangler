@@ -1,0 +1,11 @@
+Status: written and checked on the working tree, on top of bc3484c; not committed yet. The output attached below carries each claim, line by line.
+
+Six files change ("git status --short"): README.md, lib/hacvsp/gatecore.py, lib/hacvsp/gates/stage_02.py, lib/hacvsp/gates/stage_12.py, tests/test_integrity.py, tests/test_stage_12.py. tests/test_stage_02.py is not among them, so Stage 2's four compiler tests are unchanged. The two make test logs postdate every changed file ("mtimes").
+
+The decision (D64, the agent's): one shared check. gatecore.integrity, the checks every gate shares, holds build.compiler for every run that sealed out/build-info/: stages 2, 9, 10, 11 and 12. Every sealed file must record solcVersion, and each must be a compiler docker/pins.env names (carried_compilers()). The verdict keeps {"used": [...], "carried": [...]}. Stages 2 and 12 keep the id and lose their own copies of the code; Stage 12's note takes the shared shape and its message the shared words. A run that is not sealed yet has nothing to read, so the check is left out there and the check on the seal fails that verdict.
+
+Tests ("make test" twice): suites of 19, 3, 4, 10, 20, 11 and 625 tests, 692 in total, each OK, without cast and with cast 1.9.0. New, BuildCompiler in tests/test_integrity.py. Stage 12's two tests take the shared shape and words. On bc3484c, with the three test files copied in, 6 fail and 33 pass ("against the previous code").
+
+Real evidence ("the real CLI"): stages 9, 10 and 11 on sealed runs built by 0.8.38 pass build.compiler and keep the compiler; Stage 2 on the 0.8.37 run and Stage 12 on the 0.8.29 run are refused in the shared words; Stage 10, which had no check, ran through the CLI on the repository forge builds with 0.8.37 and is NO_GO naming the compiler.
+
+make verify: GO. gates.json equals its derivation. brand: 9 lines. No em dash and no deferred-work marker in a changed file. No SPEC change.

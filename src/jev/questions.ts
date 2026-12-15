@@ -7,7 +7,8 @@ export interface NoulQ {
 export interface ChoiceQ {
   type: "choice"
   instructions: string | object
-  criteria: Record<string, string | object>
+  /** Option descriptions. `null` leaves an option described by its name alone. */
+  criteria: Record<string, string | object | null>
 }
 
 export interface ScoreQ {
@@ -25,7 +26,7 @@ export function noul(instructions: string | object, yes?: string | object, no?: 
   return q
 }
 
-export function choice(instructions: string | object, criteria: Record<string, string | object>): ChoiceQ {
+export function choice(instructions: string | object, criteria: Record<string, string | object | null>): ChoiceQ {
   return { type: "choice", instructions, criteria }
 }
 

@@ -1,0 +1,227 @@
+snapshot generated 2026-12-14T22:53:17.759Z; added lines carry their new-file line number
+## (super) README.md (+5/-0)
+@@ -103,3 +103,8 @@ after the run, ignored files included (`run.tree_clean_after`). The tests that
++106| 
++107| Every run that seals a build names the compiler that made it, and the
++108| compiler must be one `docker/pins.env` names (`build.compiler`). The test
++109| that holds the check to the code is `BuildCompiler` in
++110| `tests/test_integrity.py`.
+## (super) lib/hacvsp/gatecore.py (+46/-1)
+@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
++19| from . import solast
+@@ -232,10 +233,43 @@ def _work_copy(work, run_id: str, commit) -> tuple[bool, str]:
++236| def carried_compilers() -> list[str]:
++237|     """The compilers the tools image carries, as docker/pins.env names them. Today
++238|     one. The owner ruled on 2026-12-14 that the pins are the one place that says so."""
++239|     return [v for v in (ev.toolchain()["solc"],) if v]
++240| 
++241| 
++242| def _compiler(run: ev.Run, carried: list) -> tuple[bool, str, list]:
++243|     """(ok, detail, the compilers named) of a run's sealed build-info. Every file must
++244|     record solcVersion, and each must be one the tools image carries.
++245| 
++246|     forge builds with whatever foundry.toml names and fetches a compiler the image
++247|     lacks over the network, with no check against the pin. On 2026-12-14 a repository
++248|     with `solc_version = "0.8.37"` was built by 0.8.37 with nothing printed, and one
++249|     with no `solc_version` and a pragma only 0.8.29 satisfies was built by 0.8.29
++250|     after "installing solc version "0.8.29"". Both sealed a build-info naming the
++251|     other compiler. So the version in the sealed build-info decides, in every stage
++252|     that seals one (2, 9, 10, 11 and 12): each of them judges bytecode."""
++253|     try:
++254|         build = solast.load_build_info_files(run)
++255|     except ev.EvidenceError as exc:
++256|         return False, f"the sealed build-info cannot be read, so its compiler is unknown: {exc}", []
++257|     used = []
++258|     for name, data in build:
++259|         version = data.get("solcVersion")
++260|         if not isinstance(version, str) or not version.strip():
++261|             return False, f"{name}: build-info does not record solcVersion", used
++262|         used.append(version.strip())
++263|     used = sorted(set(used))
++264|     ok = all(v in carried for v in used)
++265|     return ok, (f"compiled with solc {', '.join(used)}; the tools image carries "
++266|                 f"{', '.join(carried) if carried else 'no pinned compiler'}"), used
++267| 
++268| 
+-|     checkout."""
++272|     checkout and, where the run sealed a build, by a compiler the tools image carries."""
+@@ -263,6 +297,17 @@ def integrity(c: Collector, run: ev.Run, pin) -> None:
++300|     try:
++301|         sealed_build = run.names(solast.BUILD_INFO)
++302|     except ev.EvidenceError:
++303|         # A run that is not sealed cannot say what it sealed. The check on the seal
++304|         # fails the verdict; this one has nothing to read.
++305|         sealed_build = []
++306|     if sealed_build:
++307|         carried = carried_compilers()
++308|         ok, detail, used = _compiler(run, carried)
++309|         c.note("compiler", {"used": used, "carried": carried})
++310|         c.add("build.compiler", ok, detail)
+## (super) lib/hacvsp/gates/stage_02.py (+3/-33)
+@@ -17,13 +17,9 @@ compiler's own record of what it was given (input.settings). Every sealed file
+-| The compiler is read from the same files, as `solcVersion`, and it must be one
+-| the tools image carries. forge builds with whatever foundry.toml names, and
+-| fetches a compiler the image lacks over the network, with no check against the
+-| pin. On 2026-12-14 a repository with `solc_version = "0.8.37"` was built by
+-| 0.8.37 with nothing printed, and one with no `solc_version` and a pragma only
+-| 0.8.29 satisfies was built by 0.8.29 after "installing solc version "0.8.29"".
+-| Both sealed a build-info naming the other compiler, and this gate passed them.
++20| The compiler is read from the same files, as `solcVersion`, by the check every
++21| gate shares (`build.compiler`, gatecore.integrity), and it must be one the tools
++22| image carries.
+@@ -183,31 +179,6 @@ def _settings(c: Collector, run: ev.Run, build: list) -> None:
+-| def _compiler(c: Collector, build: list) -> None:
+-|     """The compiler of the build, from every sealed build-info file. It must be one
+-|     the tools image carries: docker/pins.env names it, the run's toolchain records
+-|     it, and the shared checks bind the two. What was compiled is kept in the
+-|     verdict, as the owner ruled for compiler settings (D20)."""
+-| 
+-|     def versions():
+-|         found = []
+-|         for name, data in build:
+-|             version = data.get("solcVersion")
+-|             if not isinstance(version, str) or not version.strip():
+-|                 raise ev.EvidenceError(f"{name}: build-info does not record solcVersion")
+-|             found.append(version.strip())
+-|         return sorted(set(found))
+-| 
+-|     used = c.parse("build.compiler", versions)
+-|     if used is None:
+-|         return
+-|     carried = [v for v in (ev.toolchain()["solc"],) if v]
+-|     c.note("compiler", {"used": used, "carried": carried})
+-|     c.add("build.compiler", all(v in carried for v in used),
+-|           f"compiled with solc {', '.join(used)}; the tools image carries "
+-|           f"{', '.join(carried) if carried else 'no pinned compiler'}")
+-| 
+-| 
+@@ -276,4 +247,3 @@ def evaluate(c: Collector, run: ev.Run) -> None:
+-|         _compiler(c, build)
+## (super) lib/hacvsp/gates/stage_12.py (+5/-31)
+@@ -25,10 +25,11 @@ where it reverts.
+-| success line. The compiler every sealed build-info records is put in the details, and
+-| one other than the pin is reported in a warning (plan D20: record what was compiled
+-| and report the deviation). forge in the Kontrol image picks a compiler by itself where
+-| foundry.toml names none, and on 2026-12-11 it picked 0.8.33, where the pin is 0.8.38.
++28| success line. The compiler every sealed build-info records is put in the details by
++29| the check every gate shares (`build.compiler`), and one the tools image does not carry
++30| fails the gate (plan D58, since Stage 2 reads the compiler; D63). forge in the Kontrol
++31| image picks a compiler by itself where foundry.toml names none, and on 2026-12-11 it
++32| picked 0.8.33, where the pin is 0.8.38.
+@@ -95,32 +96,6 @@ def _build(c: Collector, run: ev.Run) -> None:
+-| def _compiler(c: Collector, files: list) -> None:
+-|     """The compiler every sealed build-info records. One other than the pin fails the
+-|     gate: plan D58 has Stage 12 block on it once Stage 2 records the compiler of the
+-|     build, which Stage 2 does since D63. forge 1.5.1 in the Kontrol image picked
+-|     0.8.33 and downloaded it where foundry.toml named no compiler. The compiler
+-|     stays in the details, as D20 ruled."""
+-| 
+-|     def versions():
+-|         found = []
+-|         for name, data in files:
+-|             version = data.get("solcVersion")
+-|             if not isinstance(version, str) or not version:
+-|                 raise ev.EvidenceError(f"{name}: build-info does not record solcVersion")
+-|             found.append(version)
+-|         return sorted(set(found))
+-| 
+-|     used = c.parse("build.compiler", versions)
+-|     if used is None:
+-|         return
+-|     pinned = ev.toolchain()["solc"]
+-|     c.note("compiler", {"used": used, "pinned": pinned})
+-|     if used != [pinned]:
+-|         c.add("build.compiler", False,
+-|               f"Stage 12 compiled with solc {', '.join(used)}; the pin is {pinned}")
+-| 
+-| 
+@@ -280,7 +255,6 @@ def evaluate(c: Collector, run: ev.Run) -> None:
+-|     _compiler(c, files)
+## (super) tests/test_integrity.py (+69/-1)
+@@ -4,9 +4,10 @@ for any stage; these checks do not depend on the stage."""
++7| from unittest import mock
+-| from hacvsp import evidence as ev
++10| from hacvsp import evidence as ev, gatecore
+@@ -228,6 +229,73 @@ class WorkCopy(unittest.TestCase):
++232| BUILD_STAGES = (2, 9, 10, 11, 12)
++233| NO_BUILD_STAGES = (1, 3, 4, 5, 6, 7, 8)
++234| 
++235| 
++236| class BuildCompiler(support.FixtureCase):
++237|     """The check every gate shares on the compiler of a sealed build (D64, the owner's
++238|     "whatever is best" of 2026-12-14). Stages 2, 9, 10, 11 and 12 seal build-info, and
++239|     each judges bytecode, so each refuses a compiler the tools image does not carry and
++240|     keeps the compiler in its verdict. Until this check only stages 2 and 12 did, and the
++241|     other three judged bytecode without naming what compiled it."""
++242| 
++243|     def verdict_of(self, stage: int, files=None):
++244|         fixture = FIXTURES[stage]
++245|         eng, run_id = self.build(stage, files if files is not None else fixture["run"],
++246|                                  tools=fixture.get("tools"), params=fixture.get("params"),
++247|                                  **fixture.get("eng", {}))
++248|         return evaluate(eng, stage, run_id)
++249| 
++250|     def built_by(self, stage: int, version: str):
++251|         rel = next(k for k in FIXTURES[stage]["run"] if k.startswith("out/build-info/"))
++252|         text = FIXTURES[stage]["run"][rel]
++253|         assert '"solcVersion":"0.8.38"' in text
++254|         return {**FIXTURES[stage]["run"], rel: text.replace('"solcVersion":"0.8.38"', f'"solcVersion":"{version}"')}
++255| 
++256|     def said(self, verdict) -> str:
++257|         return " | ".join(f"{c.id}: {c.detail}" for c in verdict.checks if not c.ok)
++258| 
++259|     def test_every_stage_that_seals_a_build_passes_with_the_carried_compiler_and_keeps_it(self):
++260|         for stage in BUILD_STAGES:
++261|             with self.subTest(stage=stage):
++262|                 verdict = self.verdict_of(stage)
++263|                 self.assertEqual(verdict.decision(), "GO", verdict.failures)
++264|                 self.assertTrue(next(c for c in verdict.checks if c.id == "build.compiler").ok)
++265|                 self.assertEqual(verdict.details["compiler"], {"used": ["0.8.38"], "carried": ["0.8.38"]})
++266| 
++267|     def test_a_compiler_the_image_does_not_carry_is_no_go_in_every_stage_that_sealed_the_build(self):
++268|         """Captured 2026-12-14: forge builds with whatever foundry.toml names, and fetched
++269|         0.8.37 for a repository that named it."""
++270|         for stage in BUILD_STAGES:
++271|             with self.subTest(stage=stage):
++272|                 verdict = self.verdict_of(stage, self.built_by(stage, "0.8.37"))
++273|                 self.assertEqual(verdict.decision(), "NO_GO")
++274|                 self.assertIn("build.compiler: compiled with solc 0.8.37; the tools image carries 0.8.38",
++275|                               self.said(verdict))
++276|                 self.assertEqual(verdict.details["compiler"], {"used": ["0.8.37"], "carried": ["0.8.38"]})
++277| 
++278|     def test_a_build_info_that_records_no_compiler_is_no_go(self):
++279|         rel = next(k for k in FIXTURES[9]["run"] if k.startswith("out/build-info/"))
++280|         text = FIXTURES[9]["run"][rel].replace('"solcVersion":"0.8.38"', '"solcRemoved":"0.8.38"')
++281|         verdict = self.verdict_of(9, {**FIXTURES[9]["run"], rel: text})
++282|         self.assertEqual(verdict.decision(), "NO_GO")
++283|         self.assertIn("does not record solcVersion", self.said(verdict))
++284| 
++285|     def test_a_run_that_sealed_no_build_has_no_compiler_check(self):
++286|         for stage in NO_BUILD_STAGES:
++287|             with self.subTest(stage=stage):
++288|                 verdict = self.verdict_of(stage)
++289|                 self.assertNotIn("build.compiler", {c.id for c in verdict.checks})
++290|                 self.assertNotIn("compiler", verdict.details)
++291| 
++292|     def test_the_carried_compilers_are_what_the_pins_name(self):
++293|         with mock.patch.object(ev, "toolchain", return_value={**TOOLCHAIN, "solc": "0.9.0"}):
++294|             self.assertEqual(gatecore.carried_compilers(), ["0.9.0"])
++295|         with mock.patch.object(ev, "toolchain", return_value={**TOOLCHAIN, "solc": ""}):
++296|             self.assertEqual(gatecore.carried_compilers(), [])
++297| 
++298| 
+## (super) tests/test_stage_12.py (+8/-5)
+@@ -399,21 +399,24 @@ class Stage12(support.FixtureCase):
+-|         does since D63. Until then this was a warning beside a GO."""
++402|         does since D63. Until then this was a warning beside a GO. The check is the one
++403|         every gate shares (D64)."""
+-|         self.assertEqual(verdict.details["compiler"], {"used": ["0.8.33"], "pinned": "0.8.38"})
++409|         self.assertEqual(verdict.details["compiler"], {"used": ["0.8.33"], "carried": ["0.8.38"]})
+-|                          (False, "Stage 12 compiled with solc 0.8.33; the pin is 0.8.38"))
++412|                          (False, "compiled with solc 0.8.33; the tools image carries 0.8.38"))
+-|         self.assertEqual(verdict.details["compiler"], {"used": ["0.8.38"], "pinned": "0.8.38"})
+-|         self.assertNotIn("build.compiler", {c.id for c in verdict.checks})
++416|         self.assertEqual(verdict.details["compiler"], {"used": ["0.8.38"], "carried": ["0.8.38"]})
++417|         # The check is there and passes; no warning comes of it.
++418|         self.assertTrue(self.check(verdict, "build.compiler").ok)
++419|         self.assertNotIn("build.compiler", [c.id for c in verdict.checks if not c.ok])
