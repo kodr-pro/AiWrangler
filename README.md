@@ -323,9 +323,12 @@ progress on what a fix changes: a cycle is without progress only when the diff
 and the set of findings are both those of the cycle before. Fixing one of two
 failing claims reads `loop: cycle 1 (1 of 2 claims resolved)`.
 
-All of it is written to an append-only ledger under `.aiwrangler/`.
-`wrangler_ack` lists pending `HUMAN REVIEW` findings when called with no
-write arguments. Passing rules asks the owner to acknowledge them.
+All of it is written to an append-only ledger under `.aiwrangler/`, which
+the owner reads from a terminal with `aiwrangler ack`, `review`, `diff`,
+`status`, and `log` (see [Owner approval](#owner-approval)).
+`wrangler_ack` lists pending `HUMAN REVIEW` findings, with their place,
+quoted line, code, and hint, when called with no write arguments. Passing
+rules asks the owner to acknowledge them.
 `wrangler_override` reports active overrides, and passing `set` or `clear`
 asks the owner to change them. In either case the arguments do not
 authorize the write. The MCP server asks the client UI through MCP
@@ -445,17 +448,38 @@ agent's tool arguments are never that acceptance.
    `confirmation: "tty"`.
 
 ```
+aiwrangler ack                          # pending findings: place, verdict, quoted line, code, hint, inspect commands
+aiwrangler review                       # walk through them one rule at a time, then type yes once
+aiwrangler diff                         # the diff the gate judged, every finding marked at its line
+aiwrangler diff --live --file keys.ts   # the working tree, through git
+aiwrangler diff --commands              # the git commands that show this diff, per repo
+aiwrangler status                       # the whole recorded run: verdicts, self-report claims, findings, acks, breaker
+aiwrangler log -n 10                    # earlier runs, acks, overrides, resets
 aiwrangler ack --rules RULE-10 --note "rotation interval reviewed"
-aiwrangler ack                          # list pending findings and the diff hash
 aiwrangler override --set '{"gates":{"docDrift":false}}' --note "why"
 aiwrangler override                     # report active overrides
 aiwrangler override --clear
 aiwrangler loop-reset --note "the finding named a claim the output shows"
-aiwrangler version                 # the package version, and nothing else
+aiwrangler config                       # the same report as wrangler_config
+aiwrangler version                      # the package version, and nothing else
 ```
 
+`aiwrangler ack` with no `--rules` shows, for each pending human finding,
+everything the ledger kept: the place, the verdict and its probability (a
+score out of 3 for `SEVERITY`), why it fired, the line it quotes, the code
+around that line with the line marked, what to do, and the exact `git` and
+`$EDITOR` commands to look at it. Findings of one rule are grouped, because an
+ack is per rule and covers every place of it. The header says whether the
+working tree is still the diff that was checked; if it is not, an ack on that
+hash will not apply, and the list says to re-run `wrangler_check`.
+`--brief` gives the old one-line list and `--json` gives it all as data. The
+view commands take `--diff-hash` as a full hash or a unique prefix of 8 or
+more characters, and default to the latest run.
+
 Acks bind to the diff hash, void when the diff changes, and never cover
-block-severity findings. Overrides expire on the next PASS.
+block-severity findings. Since 0.1.8 the hash covers deleted lines as well as
+added ones; before it, a change to what a diff deleted kept the hash, so an ack
+carried over to it. Overrides expire on the next PASS.
 `wrangler_loop_reset` is still an agent tool: it clears the retry breaker
 and does not approve findings or change gates. The owner clears it from a
 terminal with `aiwrangler loop-reset --note TEXT`, which asks them to type
@@ -571,7 +595,7 @@ AIWRANGLER_MODEL=jev-1.13.0
 |---|---|
 | `ledger.jsonl` | append-only audit log of every gate run, finding, verdict, ack, override, and breaker reset, keeping for each finding its claim, evidence lines, and hint, and including `confirmation` of `elicitation`, `os-dialog`, or `tty` |
 | `loop-state.json` | circuit-breaker cycles: the diff, the failing claims, and the report hash of each |
-| `diffs/<hash>.txt` | capped snapshot of the exact diff each check judged |
+| `diffs/<hash>.txt` | capped snapshot of the exact diff each check judged, with context lines; the 20 latest are kept; `aiwrangler diff` reads it |
 | `cache/` | content-addressed semantic answers (replay without re-billing) |
 | `runtime-overrides.json` | active runtime overrides, if any (auto-expire on PASS) |
 | `watch-state.json` | session-nudge loop state: last diff fingerprint, nudge count, green announcement |

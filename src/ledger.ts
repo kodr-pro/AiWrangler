@@ -19,6 +19,13 @@ export interface LedgerFinding {
   file?: string
   line?: number | null
   hint?: string
+  /** The repo the finding is in. Older entries carry it only inside `subject`. */
+  repo?: string
+  confidence?: number
+  /** The key of the verdict the finding came from, matching `verdicts[].question`. */
+  question?: string
+  /** What that verdict's value is the probability (or score) of. */
+  label?: string
 }
 
 export interface LedgerVerdict {

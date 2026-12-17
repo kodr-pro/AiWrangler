@@ -212,6 +212,8 @@ function placed(c: Candidate, place: Place): Finding {
     ...(c.confidence !== undefined ? { confidence: c.confidence } : {}),
     evidenceLines: [`${place.file}:${place.line ?? "-"} | ${quote}`],
     hint: c.rule.hint,
+    question: c.key,
+    label: c.rule.label,
   }
 }
 
@@ -231,6 +233,8 @@ function unplaced(c: Candidate, repo: string): Finding {
     ...(c.noul !== undefined ? { noul: c.noul } : {}),
     ...(c.confidence !== undefined ? { confidence: c.confidence } : {}),
     hint: `read the diff for: ${c.rule.place}`,
+    question: c.key,
+    label: c.rule.label,
   }
 }
 
@@ -500,6 +504,8 @@ export async function runCheckBattery(
         noul: a.noul,
         claim,
         hint: "add the code that does what the claim says, or drop the claim",
+        question: `claim_${i}`,
+        label: "claim is visible in the diff",
       })
     }
   })

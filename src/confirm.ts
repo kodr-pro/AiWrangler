@@ -23,10 +23,17 @@ export async function confirmHuman(opts: {
   prompt: string
   input?: Readable & { isTTY?: boolean }
   output?: Writable
+  /** A line reader already open on `input` (the interactive review keeps one). The TTY rule still applies. */
+  ask?: (prompt: string) => Promise<string | null>
 }): Promise<ConfirmResult | ConfirmRefusal> {
   const input = opts.input ?? process.stdin
   const output = opts.output ?? process.stdout
   if (input.isTTY !== true) return { ok: false, message: NON_TTY_REFUSAL }
+  if (opts.ask) {
+    const answer = ((await opts.ask(opts.prompt)) ?? "").trim().toLowerCase()
+    if (answer === "yes") return { ok: true, confirmation: "tty" }
+    return { ok: false, message: "aiwrangler: not confirmed; nothing was recorded" }
+  }
   const rl = createInterface({ input, output })
   try {
     const answer = (await rl.question(opts.prompt)).trim().toLowerCase()

@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname } from "node:path"
 import { sha256Hex } from "./hash.js"
+import type { RepoDiff } from "./types.js"
 
 export interface LoopCycle {
   ts: string
@@ -32,6 +33,34 @@ export const LOOP_RESET_COMMAND = "aiwrangler loop-reset --note TEXT"
 
 export function diffFingerprint(diffText: string): string {
   return sha256Hex(diffText)
+}
+
+/**
+ * The text a diff hash is taken over: per file its repo, old and new path, and
+ * every added and deleted line. A change to what a diff removes changes the
+ * hash, so an ack never carries over to a diff that deletes something else.
+ */
+export function diffTextOf(diffs: RepoDiff[]): string {
+  const out: string[] = ["aiwrangler-diff v2"]
+  for (const d of diffs) {
+    for (const f of d.files) {
+      out.push(`file\u0000${d.repo}\u0000${f.oldPath ?? ""}\u0000${f.path}\u0000${f.binary ? "binary" : "text"}`)
+      for (const h of f.hunks) {
+        for (const l of h.lines) {
+          if (l.kind === "add") out.push("+" + l.text)
+          else if (l.kind === "del") out.push("-" + l.text)
+        }
+      }
+    }
+  }
+  return out.join("\n")
+}
+
+/** The text hashed before 0.1.8: paths and added lines only. Read to recognize older ledger entries. */
+export function legacyDiffTextOf(diffs: RepoDiff[]): string {
+  return diffs
+    .flatMap((d) => d.files.map((f) => f.path + "\n" + f.hunks.flatMap((h) => h.lines.filter((l) => l.kind === "add").map((l) => l.text)).join("\n")))
+    .join("\n")
 }
 
 /** Fingerprint of what the self-report judged: the summary and the tool output. */

@@ -5,6 +5,56 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.1.8 - 2026-12-17
+
+The owner CLI shows what the gate judged. Before this version `aiwrangler ack`
+printed a rule id, a place, and a hash; to decide, the owner had to find the
+diff behind the hash. The ledger already kept each finding's note, quoted
+lines, and hint; the CLI did not print them.
+
+### Added
+
+- **`aiwrangler ack` shows the failure.** For each pending human finding: the
+  place, the verdict behind it with its probability (a score out of 3 for
+  `SEVERITY`), why it fired, the line it quotes, the code around that line with
+  the line marked, the hint, and the exact `git diff`, `aiwrangler diff`, and
+  `$EDITOR +LINE` commands to inspect it. Findings are grouped by rule, since an
+  ack covers every place of its rule. The header says whether the working tree
+  is still the checked diff, lists the files with `+/-` counts, and says when
+  block or review findings on the same diff mean an ack cannot make it pass.
+  `--brief` keeps the old list; `--json` gives it all as data.
+- **`aiwrangler review`**: walk through the pending findings one rule at a
+  time (`d` diff, `o` open in `$EDITOR`, `a` ack, `s` skip, `q` quit), then
+  type `yes` once for the marked rules. Terminal only; `--yes` is refused.
+- **`aiwrangler diff`**: the diff the gate judged, from its snapshot, with
+  every finding marked at its line. `--live` reads the working tree through
+  git, `--stat` lists files and finding counts, `--commands` prints the git
+  commands per repo, `--file` narrows to one file.
+- **`aiwrangler status`**: the whole recorded run (verdicts, self-report
+  claims, every finding, acks on the diff, the retry breaker), `--json` too.
+- **`aiwrangler log`** (`--kind`, `-n`) and **`aiwrangler config`**.
+- Every view takes `--diff-hash` as a full hash or a unique prefix of 8 or
+  more characters, and so does `ack --rules`. Colour on a terminal only
+  (`NO_COLOR`, `--no-color`); long output goes through `$PAGER` (`--no-pager`).
+- `wrangler_ack` (MCP and opencode) lists the same detail for the agent.
+- The approval prompt (terminal, elicitation, desktop dialog) lists the
+  findings the named rules cover with their note and quoted line, the findings
+  left pending, rules that match nothing, and whether the tree is still the
+  checked diff.
+- Ledger findings keep `repo`, `confidence`, and the `question` and `label`
+  of the verdict they came from. Diff snapshots keep context lines and the
+  old line number of each deleted line.
+
+### Fixed
+
+- **The diff hash covers deleted lines.** It was taken over paths and added
+  lines only, so changing what a diff deleted (say, removing a different
+  safety check) kept the hash, and an ack carried over to a diff the owner had
+  not seen. It now covers each file's repo, old and new path, and every added
+  and deleted line. Acks and retry cycles recorded on a pre-0.1.8 hash no
+  longer match: re-run `wrangler_check` and ack the new hash.
+  `aiwrangler ack` recognizes such a run and says so.
+
 ## 0.1.7 - 2026-12-14
 
 A check gate's finding now says which claim it is about, where, and what to

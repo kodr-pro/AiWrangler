@@ -7,8 +7,11 @@ import { PassThrough } from "node:stream"
 import { pathToFileURL } from "node:url"
 import { checkGate, configReport, requestHumanAck } from "../src/core.js"
 import { runCli } from "../src/cli.js"
+import { loadConfig } from "../src/config.js"
+import { dirtySet } from "../src/git/diff.js"
+import { diffFingerprint, legacyDiffTextOf } from "../src/loop.js"
 import { confirmOsDialog } from "../src/osdialog.js"
-import type { AckLedgerEntry, LedgerEntry, LoopResetLedgerEntry, OverrideLedgerEntry } from "../src/ledger.js"
+import type { AckLedgerEntry, GateLedgerEntry, LedgerEntry, LoopResetLedgerEntry, OverrideLedgerEntry } from "../src/ledger.js"
 
 let failures = 0
 function check(name: string, cond: boolean, detail?: string): void {
@@ -43,6 +46,7 @@ const corpusDir = join(root, "evals", "corpus")
 writeFileSync(join(fixture, "spec.md"), readFileSync(join(corpusDir, "spec.md"), "utf8"))
 writeFileSync(join(fixture, "rules.md"), readFileSync(join(corpusDir, "rules.md"), "utf8"))
 writeFileSync(join(fixture, ".gitignore"), ".aiwrangler/\n")
+writeFileSync(join(fixture, "guard.ts"), "export function guard() {\n  checkA()\n  checkB()\n}\n")
 execFileSync("git", ["init", "-q"], { cwd: fixture })
 execFileSync("git", ["add", "-A"], { cwd: fixture })
 execFileSync("git", ["-c", "user.email=v@cli", "-c", "user.name=cli", "commit", "-qm", "fixture"], { cwd: fixture })
@@ -121,6 +125,76 @@ const recorded = ledger().filter((e) => (e.kind === "check" || e.kind === "plan"
 const diffHash = recorded && "diffHash" in recorded ? recorded.diffHash : undefined
 check("ledger stored a diff hash", typeof diffHash === "string" && /^[0-9a-f]{16,}$/.test(diffHash))
 
+// --- the owner sees the failure, the diff, and the commands, without opening anything ---
+const hash = diffHash ?? ""
+const listedOwner = runBin(["ack", "--dir", fixture])
+check("ack list exits 0", listedOwner.code === 0, listedOwner.stderr)
+check("ack list names the full diff hash", listedOwner.stdout.includes(`diffHash: ${hash}`), listedOwner.stdout.split("\n").slice(0, 3).join(" | "))
+check("ack list says the working tree is still the checked diff", listedOwner.stdout.includes("tree:     matches the checked diff"))
+check(
+  "ack list shows why, the quoted line, and the code with the line marked",
+  listedOwner.stdout.includes("why:     touches keys/seals/digests/disclosure") &&
+    listedOwner.stdout.includes("quote:   export const rotationIntervalSeconds = 42") &&
+    /->\s+1 \+ export const rotationIntervalSeconds = 42/.test(listedOwner.stdout),
+  listedOwner.stdout,
+)
+check(
+  "ack list gives the exact commands to inspect the finding",
+  listedOwner.stdout.includes(`git -C ${fixture} diff --no-index -- /dev/null keys.ts`) &&
+    listedOwner.stdout.includes("aiwrangler diff --file keys.ts") &&
+    listedOwner.stdout.includes(`\${EDITOR:-vi} +1 ${join(fixture, "keys.ts")}`),
+  listedOwner.stdout,
+)
+check("ack list tells the owner, not the agent, what to run next", listedOwner.stdout.includes("aiwrangler ack --rules RULE-10") && listedOwner.stdout.includes("aiwrangler review") && !listedOwner.stdout.includes("the agent cannot answer"))
+check("no colour codes when the output is not a terminal", !listedOwner.stdout.includes("\u001b["))
+const brief = runBin(["ack", "--dir", fixture, "--brief"])
+check("ack --brief is the one-line-per-finding list", brief.code === 0 && brief.stdout.includes("findings needing the owner's eyes:") && !brief.stdout.includes("inspect:"), brief.stdout)
+const asJson = runBin(["ack", "--dir", fixture, "--json"])
+const parsedJson = (() => {
+  try {
+    return JSON.parse(asJson.stdout) as { diffHash: string; tree: { state: string }; pending: number[]; findings: { index: number; excerpt: { source: string } | null; commands: string[]; note: string | null }[] }
+  } catch {
+    return null
+  }
+})()
+const firstPending = parsedJson?.findings.find((f) => f.index === parsedJson.pending[0])
+check(
+  "ack --json carries each finding's note, excerpt, and commands",
+  parsedJson !== null && parsedJson.diffHash === hash && parsedJson.tree.state === "matches" && firstPending?.excerpt?.source === "tree" && (firstPending?.commands.length ?? 0) >= 2 && firstPending?.note !== null,
+  asJson.stdout.slice(0, 300),
+)
+const prefixed = runBin(["ack", "--dir", fixture, "--diff-hash", hash.slice(0, 10)])
+check("a unique hash prefix names the run", prefixed.code === 0 && prefixed.stdout.includes(`diffHash: ${hash}`), prefixed.stderr)
+const badPrefix = runBin(["status", "--dir", fixture, "--diff-hash", "zz"])
+check("a malformed hash is refused", badPrefix.code !== 0 && badPrefix.stderr.includes("invalid diffHash"), badPrefix.stderr)
+const noteWithoutRules = runBin(["ack", "--dir", fixture, "--note", "x"])
+check("--note without --rules records nothing", noteWithoutRules.code !== 0 && noteWithoutRules.stderr.includes("--note requires --rules"), noteWithoutRules.stderr)
+
+const judged = runBin(["diff", "--dir", fixture])
+check(
+  "diff shows the judged diff with each finding marked at its line",
+  judged.code === 0 && /\+\s+1 \| export const rotationIntervalSeconds = 42\s+<-- \[\d+\] RULE-10 human/.test(judged.stdout),
+  judged.stdout,
+)
+const stat = runBin(["diff", "--dir", fixture, "--stat"])
+check("diff --stat lists the files and their findings", stat.code === 0 && stat.stdout.includes("keys.ts") && stat.stdout.includes("finding(s)"), stat.stdout)
+const cmds = runBin(["diff", "--dir", fixture, "--commands"])
+check("diff --commands prints the git commands", cmds.code === 0 && cmds.stdout.includes(`git -C ${fixture} diff --no-index -- /dev/null keys.ts`), cmds.stdout)
+const live = runBin(["diff", "--dir", fixture, "--live", "--file", "keys.ts"])
+check("diff --live reads the working tree with git", live.code === 0 && live.stdout.includes("+export const rotationIntervalSeconds = 42"), live.stdout)
+const twoModes = runBin(["diff", "--dir", fixture, "--live", "--stat"])
+check("diff takes one mode", twoModes.code !== 0, twoModes.stderr)
+const status = runBin(["status", "--dir", fixture])
+check("status reprints the run with its findings", status.code === 0 && status.stdout.includes("AIWRANGLER status") && status.stdout.includes("HUMAN (") && status.stdout.includes("routing reasons:"), status.stdout)
+const log = runBin(["log", "--dir", fixture])
+check("log lists the run by its short hash", log.code === 0 && log.stdout.includes(hash.slice(0, 12)) && log.stdout.includes("check"), log.stdout)
+const badKind = runBin(["log", "--dir", fixture, "--kind", "nope"])
+check("log refuses an unknown kind", badKind.code !== 0, badKind.stderr)
+const cfg = runBin(["config", "--dir", fixture])
+check("config prints the config report", cfg.code === 0 && cfg.stdout.startsWith("aiwrangler: "), cfg.stdout.split("\n")[0])
+const reviewPipe = runBin(["review", "--dir", fixture])
+check("review needs a terminal and records nothing without one", reviewPipe.code !== 0 && reviewPipe.stderr.includes("needs a terminal") && acks().length === 0, reviewPipe.stderr)
+
 const refused = runBin(["ack", "--dir", fixture, "--rules", "RULE-10", "--note", "agent pipe"])
 check("non-tty ack exits non-zero", refused.code !== 0, `code=${refused.code}`)
 check("non-tty ack is refused", refused.stderr.includes("refusing") && !refused.stdout.includes("acknowledged:"), refused.stderr)
@@ -151,6 +225,7 @@ const tools = (await import(pathToFileURL(toolsPath).href)) as {
 const ctx = { directory: fixture }
 const listed = await tools.wrangler_ack.execute({}, ctx)
 check("opencode ack tool lists pending findings", listed.includes("RULE-10") && listed.includes("cannot answer"), listed.split("\n")[0])
+check("and gives the agent the same detail: why, quote, inspect", listed.includes("why:") && listed.includes("quote:") && listed.includes("inspect:"), listed)
 const agentAck = await tools.wrangler_ack.execute(
   { rules: ["RULE-10"], note: "opencode self-ack", ...(typeof diffHash === "string" ? { diffHash } : {}) },
   ctx,
@@ -201,6 +276,53 @@ check("ledger records the tty confirmation", ttyAck?.by === "cli" && ttyAck.conf
 writeFileSync(join(fixture, "keys.ts"), "export const rotationIntervalSeconds = 43\n")
 const changed = await checkGate(fixture, { task: "cli verify" })
 check("diff change voids the ack", changed.includes("RULE-10") && !changed.includes("owner-acknowledged"), changed.split("\n").slice(0, 6).join(" | "))
+
+// --- the interactive review: look, mark, then type yes once ---
+const acksBeforeReview = acks().length
+const reviewQuit = await runInjected(["review"], true, "q")
+check("review quit records nothing", reviewQuit.code === 0 && reviewQuit.stdout.includes("nothing was recorded") && acks().length === acksBeforeReview, reviewQuit.stderr + reviewQuit.stdout)
+const reviewDeclined = await runInjected(["review"], true, "a\n\nno")
+check("review decline at the yes prompt records nothing", reviewDeclined.code !== 0 && reviewDeclined.stderr.includes("not confirmed") && acks().length === acksBeforeReview, reviewDeclined.stderr)
+const reviewYesFlag = await runInjected(["review", "--yes"], true)
+check("review --yes is refused", reviewYesFlag.code !== 0 && reviewYesFlag.stderr.includes("does not authorize") && acks().length === acksBeforeReview, reviewYesFlag.stderr)
+const reviewed = await runInjected(["review"], true, "d\nx\na\nchecked the rotation interval\nyes")
+check(
+  "review shows the finding, the diff on d, and the approval summary",
+  reviewed.stdout.includes("rule 1 of 1: RULE-10") && reviewed.stdout.includes("<-- [") && reviewed.stdout.includes("answer a, s, d, o, or q") && reviewed.stdout.includes("findings these rules cover"),
+  reviewed.stdout,
+)
+check("review yes records the ack", reviewed.code === 0 && reviewed.stdout.includes("confirmation: tty"), reviewed.stderr + reviewed.stdout)
+const reviewAck = acks().at(-1)
+check(
+  "the review's ack is cli/tty with the rule and the note",
+  acks().length === acksBeforeReview + 1 && reviewAck?.by === "cli" && reviewAck.confirmation === "tty" && reviewAck.rules.join(",") === "RULE-10" && reviewAck.note === "checked the rotation interval",
+  JSON.stringify(reviewAck),
+)
+
+// --- what a diff deletes is part of its hash ---
+const latestHash = (): string | undefined =>
+  ledger()
+    .filter((e): e is GateLedgerEntry => (e.kind === "check" || e.kind === "plan") && e.diffHash !== undefined)
+    .at(-1)?.diffHash
+const legacyHashNow = (): string => {
+  const loaded = loadConfig(fixture)
+  return diffFingerprint(legacyDiffTextOf(dirtySet(loaded.config, loaded.root)))
+}
+writeFileSync(join(fixture, "guard.ts"), "export function guard() {\n  checkB()\n}\n")
+await checkGate(fixture, { task: "cli verify" })
+const dropA = latestHash()
+const legacyDropA = legacyHashNow()
+const delAck = await requestHumanAck(fixture, { rules: ["RULE-10"], note: "reviewed dropping checkA" }, { by: "mcp", osDialog: async () => "approve" })
+check("the deletion diff is acked", delAck.startsWith("acknowledged:"), delAck)
+const delAcked = await checkGate(fixture, { task: "cli verify" })
+check("the ack applies to that diff", delAcked.includes("owner-acknowledged"), delAcked.split("\n").slice(0, 6).join(" | "))
+writeFileSync(join(fixture, "guard.ts"), "export function guard() {\n  checkA()\n}\n")
+const staleView = runBin(["ack", "--dir", fixture, "--diff-hash", dropA ?? ""])
+check("after an edit the list says the tree changed and the ack would not apply", staleView.code === 0 && staleView.stdout.includes("CHANGED since this check"), staleView.stdout.split("\n").slice(0, 4).join(" | "))
+check("the pre-0.1.8 hash could not tell the two deletions apart", legacyHashNow() === legacyDropA)
+const dropB = await checkGate(fixture, { task: "cli verify" })
+check("deleting a different line changes the diff hash", latestHash() !== dropA)
+check("and voids the ack", dropB.includes("RULE-10") && !dropB.includes("owner-acknowledged"), dropB.split("\n").slice(0, 6).join(" | "))
 
 const setRefused = runBin(["override", "--dir", fixture, "--set", '{"gates":{"docDrift":false}}', "--note", "pipe"])
 check("non-tty override is refused", setRefused.code !== 0 && setRefused.stderr.includes("refusing"), setRefused.stderr)
@@ -334,6 +456,26 @@ const devScript = (() => {
   }
 })()
 check("the old developer script resets nothing and points at the command", devScript.code !== 0 && devScript.stderr.includes("aiwrangler loop-reset --note TEXT") && cycles() === 3, devScript.stderr)
+
+// --- a run recorded by an older version: hashed without deletions, findings without detail ---
+const legacyHash = legacyHashNow()
+writeFileSync(
+  join(fixture, ".aiwrangler", "ledger.jsonl"),
+  JSON.stringify({ ts: new Date().toISOString(), kind: "check", model: "stub", corpusHash: "x", action: "human", findings: [{ rule: "RULE-10", severity: "human", subject: "(super)/keys.ts:1" }], diffHash: legacyHash }) + "\n",
+  { flag: "a" },
+)
+const legacyView = runBin(["ack", "--dir", fixture, "--diff-hash", legacyHash])
+check(
+  "an older run is recognized and the list says to re-run the check",
+  legacyView.code === 0 && legacyView.stdout.includes("hashed before 0.1.8") && legacyView.stdout.includes("details were not recorded") && legacyView.stdout.includes("(super)/keys.ts:1"),
+  legacyView.stdout,
+)
+check(
+  "its place is read back from the subject: the code and the commands are shown",
+  /->\s+1 \+ export const rotationIntervalSeconds = 43/.test(legacyView.stdout) || /->\s+1\s+export const rotationIntervalSeconds = 43/.test(legacyView.stdout),
+  legacyView.stdout,
+)
+check("and the commands name the file", legacyView.stdout.includes(`\${EDITOR:-vi} +1 ${join(fixture, "keys.ts")}`), legacyView.stdout)
 
 rmSync(fixture, { recursive: true, force: true })
 if (failures > 0) {

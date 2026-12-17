@@ -80,4 +80,8 @@ export interface Finding {
   evidenceLines?: string[]
   /** What to do about the finding. */
   hint?: string
+  /** The key of the semantic verdict this finding came from. */
+  question?: string
+  /** What that verdict's value is the probability (or score) of. */
+  label?: string
 }

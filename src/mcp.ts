@@ -152,7 +152,7 @@ server.registerTool(
   "wrangler_ack",
   {
     description:
-      "AiWrangler HUMAN REVIEW. With no rules, note, or diffHash, lists pending human-severity findings and the diff hash. Passing rules requests an acknowledgment. Those arguments do not approve it: the server asks the human with an MCP elicitation prompt (findings, rules, diff hash, and note), or a desktop dialog if this client has no elicitation. Nothing is recorded unless the human approves. Block-severity findings cannot be acked. A diff change voids the ack.",
+      "AiWrangler HUMAN REVIEW. With no rules, note, or diffHash, lists pending human-severity findings with their place, verdict, quoted line, surrounding code, hint, and the commands to inspect them, plus the diff hash and whether the working tree is still that diff. Passing rules requests an acknowledgment. Those arguments do not approve it: the server asks the human with an MCP elicitation prompt (findings, rules, diff hash, and note), or a desktop dialog if this client has no elicitation. Nothing is recorded unless the human approves. Block-severity findings cannot be acked. A diff change voids the ack.",
     annotations: { readOnlyHint: false, destructiveHint: false },
     inputSchema: {
       rules: z.array(z.string()).optional().describe('rule IDs to ask the owner to acknowledge, e.g. ["RULE-10"] or ["*"]. Does not approve by itself.'),

@@ -9,7 +9,7 @@ import { Jev } from "./jev/client.js"
 import { runPlanGate } from "./gates/plan/index.js"
 import { runCheck, formatReport } from "./gates/check/run.js"
 import { approveOwnerWrite, type ApprovalChannel } from "./approve.js"
-import { Ledger, type ApprovalHost, type GateLedgerEntry, type HumanConfirmation } from "./ledger.js"
+import { Ledger, type ApprovalHost, type HumanConfirmation } from "./ledger.js"
 import {
   readRuntimeOverridesFile,
   writeRuntimeOverridesFile,
@@ -22,6 +22,8 @@ import { join } from "node:path"
 import { packageVersion } from "./version.js"
 import { PLACE_MIN } from "./gates/check/place.js"
 import type { LoopCycle, LoopState } from "./loop.js"
+import { loadReview } from "./review.js"
+import { ackSummary, formatPending, type Paint } from "./present.js"
 
 const KIND_ORDER = ["spec", "rule", "divergence", "question", "door", "paper", "doc"] as const
 
@@ -188,44 +190,24 @@ export function isOverrideWriteAttempt(input: {
   return input.set !== undefined || input.clear === true || input.note !== undefined
 }
 
-function latestDiffEntry(ledger: Ledger): GateLedgerEntry | undefined {
-  const entries = ledger.read().filter((e): e is GateLedgerEntry => e.kind === "check" || e.kind === "plan")
-  return [...entries].reverse().find((e) => e.diffHash !== undefined)
-}
-
 /**
- * Read-only list of pending human-severity findings. Safe for MCP and
- * opencode: it never appends an ack.
+ * Read-only list of pending human-severity findings, each with its place,
+ * verdict, quoted lines, code, hint, and the commands to inspect it. Safe for
+ * MCP and opencode: it never appends an ack. The agent's text says it cannot
+ * answer the prompt; the owner's names the commands to look and to ack.
  */
-export function listPendingAck(dir: string): string {
+export function listPendingAck(
+  dir: string,
+  opts: { audience?: "owner" | "agent"; brief?: boolean; diffHash?: string; paint?: Paint } = {},
+): string {
   try {
-    const loaded = loadConfig(dir)
-    const ledger = new Ledger(loaded.config, loaded.root)
-    const latest = latestDiffEntry(ledger)
-    if (!latest) {
-      return "aiwrangler: no gate run recorded yet; run wrangler_check first"
-    }
-    const pending = (latest.findings ?? []).filter((f) => f.severity === "human" && !f.acknowledged)
-    const out = [`pending human review (check at ${latest.ts}, action: ${latest.action})`, `diffHash: ${latest.diffHash}`]
-    if (pending.length === 0) {
-      out.push("", "no pending human-severity findings on the latest recorded diff")
-      if (latest.action === "human") out.push("(the human verdict came from the semantic layer; re-run wrangler_check to re-confirm)")
-    } else {
-      const example = pending
-        .map((f) => f.rule)
-        .slice(0, 8)
-        .join(",")
-      out.push("", "findings needing the owner's eyes:")
-      for (const f of pending) out.push(`  ${f.rule}  ${f.subject}  [${f.severity}]`)
-      out.push(
-        "",
-        "the agent cannot answer the approval prompt. Call wrangler_ack with those rules to ask the owner in the editor,",
-        `or the owner can run \`aiwrangler ack --rules ${example}\` in a terminal.`,
-        "the ack binds to the diffHash above and is void if the diff changes.",
-        "block-severity findings can never be acknowledged; fix them instead.",
-      )
-    }
-    return out.join("\n")
+    const review = loadReview(dir, { ...(opts.diffHash !== undefined ? { diffHash: opts.diffHash } : {}), tree: opts.brief !== true })
+    if (!review.ok) return review.message
+    return formatPending(review.value, {
+      audience: opts.audience ?? "agent",
+      ...(opts.brief ? { brief: true } : {}),
+      ...(opts.paint ? { paint: opts.paint } : {}),
+    })
   } catch (err) {
     return `aiwrangler ack error: ${err instanceof Error ? err.message : String(err)}`
   }
@@ -241,40 +223,33 @@ export interface PlannedAck {
 
 export type AckPlan = PlannedAck | { ok: false; message: string }
 
-/** Validate an ack and build the human-facing summary. Does not write. */
-export function planAck(dir: string, input: { rules: string[]; note?: string; diffHash?: string }): AckPlan {
+/**
+ * Validate an ack and build the human-facing summary. Does not write.
+ * A diff hash may be given as a unique prefix of 8 or more hex characters.
+ * `tree: false` skips the git read of the working tree (for re-validation after approval).
+ */
+export function planAck(dir: string, input: { rules: string[]; note?: string; diffHash?: string }, opts: { tree?: boolean } = {}): AckPlan {
   try {
-    const loaded = loadConfig(dir)
-    const ledger = new Ledger(loaded.config, loaded.root)
     const rules = input.rules.filter((r) => typeof r === "string" && r.length > 0)
     if (rules.length === 0) return { ok: false, message: 'aiwrangler: rules must be a non-empty array (use ["*"] to ack all human findings)' }
-    let diffHash = input.diffHash
-    if (!diffHash) {
-      diffHash = latestDiffEntry(ledger)?.diffHash
-      if (!diffHash) return { ok: false, message: "aiwrangler: no recorded gate run to ack; run wrangler_check first (or pass diffHash explicitly)" }
+    const loaded = review(dir, input.diffHash, opts.tree !== false)
+    if (!loaded.ok) {
+      const message =
+        input.diffHash === undefined && loaded.message.includes("no gate run recorded")
+          ? "aiwrangler: no recorded gate run to ack; run wrangler_check first (or pass diffHash explicitly)"
+          : loaded.message
+      return { ok: false, message }
     }
-    if (!/^[0-9a-f]{16,64}$/.test(diffHash)) return { ok: false, message: "aiwrangler: invalid diffHash" }
-    const match = ledger
-      .read()
-      .filter((e): e is GateLedgerEntry => (e.kind === "check" || e.kind === "plan") && e.diffHash === diffHash)
-      .at(-1)
-    if (!match) return { ok: false, message: "aiwrangler: diffHash not found in ledger; run wrangler_check for that diff first" }
     const note = input.note && input.note.trim() ? input.note.trim().slice(0, 500) : undefined
-    const pending = (match.findings ?? []).filter((f) => f.severity === "human")
-    const summary = [
-      "AiWrangler: approve acknowledging these HUMAN REVIEW findings?",
-      `rules: ${rules.join(", ")}`,
-      `diffHash: ${diffHash}`,
-      ...(note ? [`note: ${note}`] : []),
-      "findings on that diff:",
-      ...(pending.length > 0 ? pending.slice(0, 20).map((f) => `  ${f.rule}  ${f.subject}  [${f.severity}]`) : ["  (no human-severity rows stored on that run)"]),
-      "The agent cannot answer this prompt. Approve only if you reviewed the diff.",
-      "Block-severity findings are never covered. A diff change voids the ack.",
-    ].join("\n")
-    return { ok: true, rules: rules.slice(0, 50), diffHash, summary, ...(note ? { note } : {}) }
+    const summary = ackSummary(loaded.value, { rules, ...(note ? { note } : {}) })
+    return { ok: true, rules: rules.slice(0, 50), diffHash: loaded.value.diffHash, summary, ...(note ? { note } : {}) }
   } catch (err) {
     return { ok: false, message: `aiwrangler ack error: ${err instanceof Error ? err.message : String(err)}` }
   }
+}
+
+function review(dir: string, diffHash: string | undefined, tree: boolean) {
+  return loadReview(dir, { ...(diffHash !== undefined ? { diffHash } : {}), tree })
 }
 
 /**
@@ -287,7 +262,7 @@ export function acknowledgeFindings(
   input: { rules: string[]; note?: string; diffHash: string; confirmation: HumanConfirmation; by: ApprovalHost },
 ): string {
   try {
-    const planned = planAck(dir, input)
+    const planned = planAck(dir, input, { tree: false })
     if (!planned.ok) return planned.message
     const loaded = loadConfig(dir)
     const entry = {

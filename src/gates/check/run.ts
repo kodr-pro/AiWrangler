@@ -9,7 +9,7 @@ import { runCheckBattery, type CheckInput, type SemanticReport, type SemanticVer
 import { selectRootCause, type RootCauseResult } from "./errors.js"
 import { writeDiffSnapshot } from "./snapshot.js"
 import { readRuntimeOverridesFile, clearRuntimeOverrides } from "../../overrides.js"
-import { LoopTracker, diffFingerprint, reportFingerprint } from "../../loop.js"
+import { LoopTracker, diffFingerprint, diffTextOf, reportFingerprint } from "../../loop.js"
 import { Ledger, type GateLedgerEntry, type LedgerFinding, type LedgerSelfReport } from "../../ledger.js"
 import { PLACE_MIN } from "./place.js"
 import type { SelfReport } from "./selfreport.js"
@@ -65,12 +65,16 @@ function ledgerFindingOf(f: Finding): LedgerFinding {
     rule: f.rule,
     severity: f.severity,
     subject: `${f.repo}/${f.file}:${f.line ?? "-"}`,
+    repo: f.repo,
     ...(f.acknowledged ? { acknowledged: true } : {}),
     ...(f.kind !== undefined ? { kind: f.kind } : {}),
     note: f.note,
     evidence: f.evidence,
     ...(f.claim !== undefined ? { claim: f.claim } : {}),
     ...(f.noul !== undefined ? { noul: f.noul } : {}),
+    ...(f.confidence !== undefined ? { confidence: f.confidence } : {}),
+    ...(f.question !== undefined ? { question: f.question } : {}),
+    ...(f.label !== undefined ? { label: f.label } : {}),
     ...(f.evidenceLines !== undefined ? { evidenceLines: f.evidenceLines } : {}),
     file: f.file,
     line: f.line,
@@ -176,10 +180,7 @@ export async function runCheck(
 
   const stateDir = expandPath(config.cache.dir, root)
   const tracker = new LoopTracker(join(stateDir, "loop-state.json"))
-  const diffText = diffs
-    .flatMap((d) => d.files.map((f) => f.path + "\n" + f.hunks.flatMap((h) => h.lines.filter((l) => l.kind === "add").map((l) => l.text)).join("\n")))
-    .join("\n")
-  const fingerprint = diffFingerprint(diffText)
+  const fingerprint = diffFingerprint(diffTextOf(diffs))
   const files = fileSummary(diffs)
   writeDiffSnapshot(config, root, fingerprint, diffs)
 
@@ -408,7 +409,7 @@ export function formatReport(report: CheckReport): string {
   const dirtyFiles = report.deterministic.repoDiffs.flatMap((d) => d.files.map((f) => `${d.repo}/${f.path}`))
   out.push(`dirty: ${dirtyFiles.length} file(s) across ${report.deterministic.repoDiffs.length} repo(s)`)
   if (report.examinedFiles !== null) out.push(`examined by semantic battery: ${report.examinedFiles} file(s)`)
-  if (report.diffHash) out.push(`diff: ${report.diffHash.slice(0, 16)} (snapshot in .aiwrangler/diffs/)`)
+  if (report.diffHash) out.push(`diff: ${report.diffHash.slice(0, 16)} (snapshot in .aiwrangler/diffs/; the owner reads it with \`aiwrangler diff\`)`)
   if (report.overridesActive) out.push("runtime overrides ACTIVE (non-default gates/policy in effect)")
 
   if (report.deterministic.findings.length > 0) {

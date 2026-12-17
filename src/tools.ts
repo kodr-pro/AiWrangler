@@ -69,7 +69,7 @@ export const wrangler_check = tool({
 
 export const wrangler_ack = tool({
   description:
-    "AiWrangler HUMAN REVIEW. With no rules, note, or diffHash, lists pending human-severity findings and the diff hash. Passing rules requests an acknowledgment. Those arguments do not approve it: this native tool has no MCP elicitation channel, so it shows a desktop dialog. Nothing is recorded unless the owner approves. Prefer the MCP server inside opencode, which can elicit in the editor. Block-severity findings cannot be acked.",
+    "AiWrangler HUMAN REVIEW. With no rules, note, or diffHash, lists pending human-severity findings with their place, verdict, quoted line, surrounding code, hint, and the commands to inspect them, plus the diff hash and whether the working tree is still that diff. Passing rules requests an acknowledgment. Those arguments do not approve it: this native tool has no MCP elicitation channel, so it shows a desktop dialog. Nothing is recorded unless the owner approves. Prefer the MCP server inside opencode, which can elicit in the editor. Block-severity findings cannot be acked.",
   args: {
     rules: tool.schema.array(tool.schema.string()).optional().describe("rule IDs to ask the owner to acknowledge. Does not approve by itself."),
     note: tool.schema.string().optional().describe("shown to the owner on the approval prompt and stored if they approve"),

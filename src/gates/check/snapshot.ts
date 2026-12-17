@@ -12,7 +12,9 @@ export function snapshotsDir(config: Config, root: string): string {
 }
 
 export function renderDiffSnapshot(diffs: RepoDiff[]): string {
-  const out: string[] = [`snapshot generated ${new Date().toISOString()}; added lines carry their new-file line number`]
+  const out: string[] = [
+    `snapshot generated ${new Date().toISOString()}; added and context lines carry their new-file line number, deleted lines their old-file line number`,
+  ]
   for (const d of diffs) {
     for (const f of d.files) {
       if (f.binary) {
@@ -32,7 +34,8 @@ export function renderDiffSnapshot(diffs: RepoDiff[]): string {
         out.push(h.header)
         for (const l of h.lines) {
           if (l.kind === "add") out.push(`+${l.newLine ?? "?"}| ${l.text}`)
-          else if (l.kind === "del") out.push(`-| ${l.text}`)
+          else if (l.kind === "del") out.push(`-${l.oldLine ?? ""}| ${l.text}`)
+          else out.push(` ${l.newLine ?? "?"}| ${l.text}`)
         }
       }
     }
@@ -83,13 +86,86 @@ function pruneSnapshots(dir: string): void {
   }
 }
 
+export function snapshotPath(config: Config, root: string, diffHash: string): string {
+  return join(snapshotsDir(config, root), `${diffHash}.txt`)
+}
+
 export function readDiffSnapshot(config: Config, root: string, diffHash: string): string | null {
   if (!/^[0-9a-f]{16,64}$/.test(diffHash)) return null
-  const path = join(snapshotsDir(config, root), `${diffHash}.txt`)
+  const path = snapshotPath(config, root, diffHash)
   if (!existsSync(path)) return null
   try {
     return readFileSync(path, "utf8")
   } catch {
     return null
   }
+}
+
+export interface SnapshotLine {
+  kind: "add" | "del" | "ctx"
+  /** New-file line for added and context lines; old-file line for deleted ones. Absent when the snapshot did not record it. */
+  line?: number
+  text: string
+}
+
+export interface SnapshotHunk {
+  header: string
+  lines: SnapshotLine[]
+}
+
+export interface SnapshotFile {
+  repo: string
+  path: string
+  binary: boolean
+  added: number
+  removed: number
+  hunks: SnapshotHunk[]
+}
+
+export interface ParsedSnapshot {
+  files: SnapshotFile[]
+  truncated: boolean
+}
+
+const FILE_HEADER = /^## (\S+) (.+?) \((?:\+(\d+)\/-(\d+)|binary)\)$/
+const BODY_LINE = /^([+\- ])(\d*|\?)\| ?(.*)$/
+
+/** Read a snapshot back into files, hunks, and lines. Older snapshots have no context lines and no old line numbers. */
+export function parseDiffSnapshot(text: string): ParsedSnapshot {
+  const files: SnapshotFile[] = []
+  let file: SnapshotFile | null = null
+  let hunk: SnapshotHunk | null = null
+  let truncated = false
+  for (const raw of text.split("\n")) {
+    if (raw.startsWith("... [snapshot truncated")) {
+      truncated = true
+      continue
+    }
+    const header = raw.match(FILE_HEADER)
+    if (header) {
+      file = {
+        repo: header[1]!,
+        path: header[2]!,
+        binary: header[3] === undefined,
+        added: Number(header[3] ?? 0),
+        removed: Number(header[4] ?? 0),
+        hunks: [],
+      }
+      files.push(file)
+      hunk = null
+      continue
+    }
+    if (!file) continue
+    if (raw.startsWith("@@")) {
+      hunk = { header: raw, lines: [] }
+      file.hunks.push(hunk)
+      continue
+    }
+    const body = raw.match(BODY_LINE)
+    if (!body || !hunk) continue
+    const kind = body[1] === "+" ? "add" : body[1] === "-" ? "del" : "ctx"
+    const n = Number(body[2])
+    hunk.lines.push({ kind, ...(body[2] && Number.isInteger(n) ? { line: n } : {}), text: body[3] ?? "" })
+  }
+  return { files, truncated }
 }
